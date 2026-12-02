@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   api,
   type NetLensRule,
@@ -25,21 +25,33 @@ export const NetLensView: React.FC<NetLensViewProps> = ({ isAdmin, onDataMutated
   const [ruleDomain, setRuleDomain] = useState('');
   const [ruleType, setRuleType] = useState<NetLensRule['rule_type']>('BLOCK_ALWAYS');
   const [ruleIp, setRuleIp] = useState('');
+  const loadGenRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      loadGenRef.current += 1;
+    };
+  }, []);
 
   const loadAll = useCallback(async () => {
+    const gen = ++loadGenRef.current;
     setLoading(true);
     setError(null);
     try {
       const st = await api.getNetLensStats();
+      const r = isAdmin ? await api.listNetLensRules() : null;
+      if (gen !== loadGenRef.current) return;
       setStats(st);
-      if (isAdmin) {
-        const r = await api.listNetLensRules();
+      if (r) {
         setRules(r.rules);
       }
     } catch (err) {
+      if (gen !== loadGenRef.current) return;
       setError(err instanceof Error ? err.message : 'Unable to load NetLens telemetry.');
     } finally {
-      setLoading(false);
+      if (gen === loadGenRef.current) {
+        setLoading(false);
+      }
     }
   }, [isAdmin]);
 
@@ -61,6 +73,7 @@ export const NetLensView: React.FC<NetLensViewProps> = ({ isAdmin, onDataMutated
   }, [focusActive, focusRemaining, loadAll, onDataMutated]);
 
   const handleFocus = async (enabled: boolean, minutes = 60) => {
+    loadGenRef.current += 1;
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -103,6 +116,7 @@ export const NetLensView: React.FC<NetLensViewProps> = ({ isAdmin, onDataMutated
   const handleAddRule = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!ruleDomain.trim()) return;
+    loadGenRef.current += 1;
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -125,6 +139,7 @@ export const NetLensView: React.FC<NetLensViewProps> = ({ isAdmin, onDataMutated
   };
 
   const handleDeleteRule = async (ruleId: string) => {
+    loadGenRef.current += 1;
     setError(null);
     try {
       await api.deleteNetLensRule(ruleId);

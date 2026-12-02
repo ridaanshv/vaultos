@@ -34,28 +34,38 @@ export const VaultTunnelView: React.FC<VaultTunnelViewProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const selectGenRef = useRef(0);
+  const listGenRef = useRef(0);
+  const pendingSelectIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     return () => {
       selectGenRef.current += 1;
+      listGenRef.current += 1;
     };
   }, []);
 
   const loadSessions = useCallback(async () => {
+    const listGen = ++listGenRef.current;
     if (!isAdmin) {
-      setLoading(false);
+      if (listGen === listGenRef.current) {
+        setLoading(false);
+      }
       return;
     }
     setLoading(true);
     setError(null);
     try {
       const res = await api.listTunnelSessions();
+      if (listGen !== listGenRef.current) return;
       setSessions(res.sessions);
       setRuntime(res.runtime);
     } catch (err) {
+      if (listGen !== listGenRef.current) return;
       setError(err instanceof Error ? err.message : 'Unable to load VaultTunnel sessions.');
     } finally {
-      setLoading(false);
+      if (listGen === listGenRef.current) {
+        setLoading(false);
+      }
     }
   }, [isAdmin]);
 
@@ -67,19 +77,24 @@ export const VaultTunnelView: React.FC<VaultTunnelViewProps> = ({
     async (targetUrl: string) => {
       const clean = targetUrl.trim();
       if (!clean) return;
-      selectGenRef.current += 1;
+      pendingSelectIdRef.current = null;
+      const gen = ++selectGenRef.current;
       setBusy(true);
       setError(null);
       setNotice(null);
       try {
         const res = await api.launchTunnelUrl(clean);
-        setActiveSession(res.session);
-        setUrlInput(res.session.url);
-        setNotice(`Isolated session ready for ${res.session.url} (zero-JS airlock + NetLens filtered).`);
+        if (gen === selectGenRef.current) {
+          setActiveSession(res.session);
+          setUrlInput(res.session.url);
+          setNotice(`Isolated session ready for ${res.session.url} (zero-JS airlock + NetLens filtered).`);
+        }
         await loadSessions();
         onDataMutated();
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'VaultTunnel navigation failed.');
+        if (gen === selectGenRef.current) {
+          setError(err instanceof Error ? err.message : 'VaultTunnel navigation failed.');
+        }
       } finally {
         setBusy(false);
       }
@@ -96,6 +111,7 @@ export const VaultTunnelView: React.FC<VaultTunnelViewProps> = ({
   }, [isAdmin, initialUrl, onConsumeInitialUrl, launchTarget]);
 
   const handleSelectSession = async (sessionId: string) => {
+    pendingSelectIdRef.current = sessionId;
     const gen = ++selectGenRef.current;
     setError(null);
     try {
@@ -106,6 +122,10 @@ export const VaultTunnelView: React.FC<VaultTunnelViewProps> = ({
     } catch (err) {
       if (gen !== selectGenRef.current) return;
       setError(err instanceof Error ? err.message : 'Unable to load session.');
+    } finally {
+      if (gen === selectGenRef.current) {
+        pendingSelectIdRef.current = null;
+      }
     }
   };
 
@@ -145,13 +165,14 @@ export const VaultTunnelView: React.FC<VaultTunnelViewProps> = ({
   };
 
   const handleCloseSession = async (sessionId: string) => {
-    selectGenRef.current += 1;
+    listGenRef.current += 1;
+    if (pendingSelectIdRef.current === sessionId || activeSession?.session_id === sessionId) {
+      selectGenRef.current += 1;
+    }
     setError(null);
     try {
       await api.closeTunnelSession(sessionId);
-      if (activeSession?.session_id === sessionId) {
-        setActiveSession(null);
-      }
+      setActiveSession((prev) => (prev?.session_id === sessionId ? null : prev));
       setNotice('VaultTunnel ephemeral RAM session wiped.');
       await loadSessions();
       onDataMutated();

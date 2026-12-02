@@ -173,7 +173,7 @@ class HindsightClient:
             [h for h in fts_hits if str(h.get("created_at") or "").startswith(date_prefix)]
             if date_prefix
             else fts_hits
-        ) or fts_hits
+        )
 
         expense_note = ""
         if any(k in query.lower() for k in ("spend", "spent", "expense", "receipt", "cost", "inr", "rupee", "order")):

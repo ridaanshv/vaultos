@@ -22,6 +22,7 @@ from modules.netlens.dns_wire import (
     build_dns_error_response,
     build_dns_query,
     build_dns_response,
+    extract_first_dns_ip,
     parse_dns_question,
 )
 
@@ -380,8 +381,11 @@ class NetLensService:
                 doh_bytes, doh_ms = await self._forward_doh(q_pkt)
                 if doh_bytes is not None:
                     upstream_latency_ms = doh_ms
-                else:
-                    infos = await asyncio.to_thread(socket.getaddrinfo, clean_domain, 80, socket.AF_INET)
+                    if qtype_int in {1, 28}:
+                        resolved_ip = extract_first_dns_ip(doh_bytes, expected_qtype=qtype_int)
+                elif qtype_upper in {"A", "AAAA"}:
+                    family = socket.AF_INET6 if qtype_upper == "AAAA" else socket.AF_INET
+                    infos = await asyncio.to_thread(socket.getaddrinfo, clean_domain, 80, family)
                     if infos:
                         resolved_ip = str(infos[0][4][0])
                     upstream_latency_ms = round((time.perf_counter() - started) * 1000.0, 2)

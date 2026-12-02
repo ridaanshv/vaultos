@@ -10,7 +10,12 @@ import pytest
 
 from core.config import VaultOSConfig
 from main import create_app
-from modules.netlens.dns_wire import build_dns_query, parse_dns_question
+from modules.netlens.dns_wire import (
+    build_dns_query,
+    build_dns_response,
+    extract_first_dns_ip,
+    parse_dns_question,
+)
 
 
 @pytest.fixture()
@@ -170,6 +175,16 @@ def test_mod04_netlens_blocklist_focus_custom_rules_udp_wire_and_rbac(client: Te
             bad_loop_pkt = struct.pack("!HHHHHH", 0x1234, 0x0100, 1, 0, 0, 0) + b"\xc0\x0c\x00\x01\x00\x01"
             with pytest.raises(ValueError):
                 parse_dns_question(bad_loop_pkt)
+
+            # extract_first_dns_ip parses A and AAAA wire responses accurately
+            _, q_a = build_dns_query("example.com", qtype=1)
+            tid_a, _, qt_a, _, qs_a = parse_dns_question(q_a)
+            resp_a = build_dns_response(tid_a, qs_a, qt_a, "LOCAL_REWRITE", "93.184.216.34")
+            assert extract_first_dns_ip(resp_a, expected_qtype=1) == "93.184.216.34"
+            _, q_aaaa = build_dns_query("doubleclick.net", qtype=28)
+            tid_aa, _, qt_aa, _, qs_aa = parse_dns_question(q_aaaa)
+            resp_aa = build_dns_response(tid_aa, qs_aa, qt_aa, "BLOCKED_LIST", None)
+            assert extract_first_dns_ip(resp_aa, expected_qtype=28) == "::"
     finally:
         client.portal.call(client.app.state.netlens.stop_udp_server)
 
@@ -236,6 +251,8 @@ def test_mod08_vaulttunnel_ssrf_netlens_gate_sanitization_clip_and_download(
 
         @asynccontextmanager
         async def stream(self, _method: str, url: str):
+            if "connect-error" in url:
+                raise vt_mod.httpx.ConnectError("simulated unreachable host")
             if "loop-redirect" in url:
                 yield _FakeResp(b"", "text/html", status_code=302, location="https://example.com/loop-redirect")
             elif url.endswith(".txt") or url.endswith(".pdf"):
@@ -245,9 +262,11 @@ def test_mod08_vaulttunnel_ssrf_netlens_gate_sanitization_clip_and_download(
 
     monkeypatch.setattr(vt_mod.httpx, "AsyncClient", _FakeAsyncClient)
 
-    # 3a. Redirect exhaustion must reject rather than returning an empty session or file
+    # 3a. Redirect exhaustion and transport failures must reject with HTTP 400 (not 500 or empty success)
     assert client.post("/api/tunnel/launch", json={"url": "https://example.com/loop-redirect"}).status_code == 400
     assert client.post("/api/tunnel/download-to-vault", json={"url": "https://example.com/loop-redirect"}).status_code == 400
+    assert client.post("/api/tunnel/launch", json={"url": "https://example.com/connect-error"}).status_code == 400
+    assert client.post("/api/tunnel/download-to-vault", json={"url": "https://example.com/connect-error"}).status_code == 400
 
     launched = client.post("/api/tunnel/launch", json={"url": "https://example.com/article"})
     assert launched.status_code == 201
@@ -326,6 +345,17 @@ def test_phase4_hindsight_power_pause_live_mock_and_omnibar(
     p_ac = client.post("/api/watchdog/power-mode", json={"power_source": "AC_MAINS"})
     assert p_ac.status_code == 200
     assert client.app.state.hindsight.power_on_battery is False
+
+    # 1b. Offline reflect_on_memory with date filter must not cite unrelated older FTS hits
+    assert client.portal is not None
+    stale_hits = [{"title": "Old 2020 Note", "source_module": "obsidian", "created_at": "2020-01-01T10:00:00+05:30"}]
+    dated_reflect = client.portal.call(
+        client.app.state.hindsight.reflect_on_memory,
+        "what did I note today",
+        stale_hits,
+    )
+    assert dated_reflect["mode"] == "fallback_fts5"
+    assert "Old 2020 Note" not in dated_reflect["summary"]
 
     # 2. Live mock Hindsight retain, recall, reflect, and queue flush
     import core.hindsight_client as hs_mod

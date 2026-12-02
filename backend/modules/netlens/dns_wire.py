@@ -164,3 +164,58 @@ def build_dns_error_response(tx_id: int, question_slice: bytes, rcode: int) -> b
     qdcount = 1 if question_slice else 0
     header = struct.pack("!HHHHHH", tx_id & 0xFFFF, flags, qdcount, 0, 0, 0)
     return header + question_slice
+
+
+def _skip_dns_name(packet: bytes, offset: int) -> int:
+    """Advance past a wire-format DNS name (stopping after a compression pointer or null root label)."""
+    hops = 0
+    while True:
+        if offset >= len(packet):
+            raise ValueError("Truncated DNS name.")
+        length = packet[offset]
+        if length == 0:
+            return offset + 1
+        if (length & 0xC0) == 0xC0:
+            if offset + 1 >= len(packet):
+                raise ValueError("Truncated DNS pointer.")
+            return offset + 2
+        if (length & 0xC0) != 0:
+            raise ValueError("Unsupported DNS label type.")
+        offset += 1 + length
+        hops += 1
+        if offset > len(packet) or hops > 128:
+            raise ValueError("Invalid DNS name length.")
+
+
+def extract_first_dns_ip(packet: bytes, expected_qtype: int | None = None) -> str | None:
+    """Extract the first matching IPv4 (A) or IPv6 (AAAA) answer address from an RFC 1035 DNS response."""
+    if len(packet) < 12 or len(packet) > _MAX_DNS_PACKET_BYTES:
+        return None
+    try:
+        _tx_id, flags, qdcount, ancount, _nscount, _arcount = struct.unpack("!HHHHHH", packet[:12])
+        if (flags & 0x000F) != 0 or ancount < 1:
+            return None
+        offset = 12
+        for _ in range(qdcount):
+            offset = _skip_dns_name(packet, offset)
+            offset += 4
+            if offset > len(packet):
+                return None
+        for _ in range(ancount):
+            offset = _skip_dns_name(packet, offset)
+            if offset + 10 > len(packet):
+                return None
+            rtype, rclass, _ttl, rdlen = struct.unpack("!HHIH", packet[offset : offset + 10])
+            offset += 10
+            if offset + rdlen > len(packet):
+                return None
+            rdata = packet[offset : offset + rdlen]
+            offset += rdlen
+            if rclass == 1:
+                if rtype == 1 and rdlen == 4 and expected_qtype in {None, 1}:
+                    return str(ipaddress.IPv4Address(rdata))
+                if rtype == 28 and rdlen == 16 and expected_qtype in {None, 28}:
+                    return str(ipaddress.IPv6Address(rdata))
+    except (ValueError, struct.error):
+        return None
+    return None

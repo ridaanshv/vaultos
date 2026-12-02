@@ -255,6 +255,8 @@ class VaultTunnelService:
                             break
         except TimeoutError as exc:
             raise ValueError("Remote page fetch timed out.") from exc
+        except httpx.HTTPError as exc:
+            raise ValueError(f"Remote page transport error: {exc.__class__.__name__}.") from exc
 
         if not completed_fetch or final_status < 200 or final_status >= 400:
             raise ValueError(f"Unable to fetch remote page (HTTP {final_status or 'no_response'}).")
@@ -415,6 +417,8 @@ class VaultTunnelService:
                             break
         except TimeoutError as exc:
             raise ValueError("Remote download timed out.") from exc
+        except httpx.HTTPError as exc:
+            raise ValueError(f"Remote download transport error: {exc.__class__.__name__}.") from exc
 
         if not completed_fetch or final_status < 200 or final_status >= 400:
             raise ValueError(f"Download failed (HTTP {final_status or 'no_response'}).")
