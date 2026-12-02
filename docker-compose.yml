@@ -1,5 +1,6 @@
 # Optional VaultOS Sidecars (Phase 4: Hindsight Tier 3, VaultTunnel Browser, SPINE-04 ntfy)
-# All host ports bind strictly to 127.0.0.1 (never 0.0.0.0).
+# HTTP endpoints bind strictly to 127.0.0.1 (never 0.0.0.0).
+# VaultTunnel WebRTC mux binds to 127.0.0.1 by default (set VAULTTUNNEL_ICE_IP to your private Tailscale IP for remote Tailnet access).
 # Start individual profiles on demand:
 #   docker compose --profile hindsight up -d
 #   docker compose --profile tunnel up -d
@@ -54,8 +55,14 @@ services:
       NEKO_SCREEN: 1280x720@30
       NEKO_PASSWORD: ${VAULTTUNNEL_USER_PASS:-vaultos_local_user}
       NEKO_PASSWORD_ADMIN: ${VAULTTUNNEL_ADMIN_PASS:-vaultos_local_admin}
+      NEKO_ICELITE: "1"
+      NEKO_NAT1TO1: ${VAULTTUNNEL_ICE_IP:-127.0.0.1}
+      NEKO_TCPMUX: 8091
+      NEKO_UDPMUX: 8091
     ports:
       - "127.0.0.1:8090:8080"
+      - "${VAULTTUNNEL_ICE_IP:-127.0.0.1}:8091:8091/tcp"
+      - "${VAULTTUNNEL_ICE_IP:-127.0.0.1}:8091:8091/udp"
 
   vaultos-ntfy:
     image: binwiederhier/ntfy:latest

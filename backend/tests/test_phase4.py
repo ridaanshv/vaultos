@@ -27,7 +27,7 @@ def client(tmp_path: Path):
         repo_root=tmp_path,
         server={
             "host": "127.0.0.1",
-            "port": 8080,
+            "port": 8480,
             "dev_mode": True,
             "funnel_path_prefix": "/public/s",
         },
@@ -148,6 +148,24 @@ def test_mod04_netlens_blocklist_focus_custom_rules_udp_wire_and_rbac(client: Te
             assert r_an2 == 1
             assert socket.inet_ntoa(resp2[-4:]) == "0.0.0.0"
 
+            # Query example.com with upstream disabled -> SERVFAIL (RCODE 2), not empty NOERROR
+            tid3, pkt3 = build_dns_query("example.com", qtype=1)
+            udp.sendto(pkt3, (host, port))
+            resp3, _ = udp.recvfrom(1024)
+            r_tid3, r_flags3, _, r_an3, _, _ = struct.unpack("!HHHHHH", resp3[:12])
+            assert r_tid3 == tid3
+            assert (r_flags3 & 0x000F) == 2
+            assert r_an3 == 0
+
+            # Single-label query rejected by normalize_domain_pattern -> explicit NXDOMAIN (RCODE 3)
+            tid4, pkt4 = build_dns_query("printer", qtype=1)
+            udp.sendto(pkt4, (host, port))
+            resp4, _ = udp.recvfrom(1024)
+            r_tid4, r_flags4, _, r_an4, _, _ = struct.unpack("!HHHHHH", resp4[:12])
+            assert r_tid4 == tid4
+            assert (r_flags4 & 0x000F) == 3
+            assert r_an4 == 0
+
             # Malformed self-referencing compression pointer must raise ValueError cleanly
             bad_loop_pkt = struct.pack("!HHHHHH", 0x1234, 0x0100, 1, 0, 0, 0) + b"\xc0\x0c\x00\x01\x00\x01"
             with pytest.raises(ValueError):
@@ -173,7 +191,7 @@ def test_mod08_vaulttunnel_ssrf_netlens_gate_sanitization_clip_and_download(
     assert client.post("/api/tunnel/launch", headers=mem_headers, json={"url": "https://example.com"}).status_code == 403
 
     # 1. SSRF & cleartext HTTP credential blocks
-    assert client.post("/api/tunnel/launch", json={"url": "http://127.0.0.1:8080/api/spine/status"}).status_code == 403
+    assert client.post("/api/tunnel/launch", json={"url": "http://127.0.0.1:8480/api/spine/status"}).status_code == 403
     assert client.post("/api/tunnel/launch", json={"url": "http://100.100.100.100/"}).status_code == 403
     assert client.post("/api/tunnel/launch", json={"url": "http://user:pass@93.184.216.34/"}).status_code == 400
 
@@ -186,18 +204,21 @@ def test_mod08_vaulttunnel_ssrf_netlens_gate_sanitization_clip_and_download(
     assert blocked.status_code == 403
     assert "NetLens" in blocked.json()["detail"]
 
-    # 3. Mock outbound httpx stream for clean HTML sanitization, clipping & download
+    # 3. Mock outbound httpx stream for clean HTML sanitization, malformed hrefs, redirect limits, clipping & download
     sample_html = (
         b"<html><head><title>Tunnel Security Article</title></head><body>"
         b"<script>alert('xss')</script><svg onload='evil()'></svg>"
         b"<h1>Tunnel Test Article</h1><p>Isolated browser content verified.</p>"
+        b"<a href='http://[::1/bad'>Malformed Link</a>"
         b"<a href='https://example.org/next'>Next Page</a></body></html>"
     )
 
     class _FakeResp:
-        def __init__(self, payload: bytes, ctype: str = "text/html") -> None:
-            self.status_code = 200
+        def __init__(self, payload: bytes, ctype: str = "text/html", status_code: int = 200, location: str | None = None) -> None:
+            self.status_code = status_code
             self.headers = {"content-type": ctype}
+            if location:
+                self.headers["location"] = location
             self._payload = payload
 
         async def aiter_bytes(self, _chunk_size: int = 65536):
@@ -215,12 +236,18 @@ def test_mod08_vaulttunnel_ssrf_netlens_gate_sanitization_clip_and_download(
 
         @asynccontextmanager
         async def stream(self, _method: str, url: str):
-            if url.endswith(".txt"):
+            if "loop-redirect" in url:
+                yield _FakeResp(b"", "text/html", status_code=302, location="https://example.com/loop-redirect")
+            elif url.endswith(".txt") or url.endswith(".pdf"):
                 yield _FakeResp(b"VaultOS safe download sample text", "text/plain")
             else:
                 yield _FakeResp(sample_html, "text/html")
 
     monkeypatch.setattr(vt_mod.httpx, "AsyncClient", _FakeAsyncClient)
+
+    # 3a. Redirect exhaustion must reject rather than returning an empty session or file
+    assert client.post("/api/tunnel/launch", json={"url": "https://example.com/loop-redirect"}).status_code == 400
+    assert client.post("/api/tunnel/download-to-vault", json={"url": "https://example.com/loop-redirect"}).status_code == 400
 
     launched = client.post("/api/tunnel/launch", json={"url": "https://example.com/article"})
     assert launched.status_code == 201
@@ -239,15 +266,46 @@ def test_mod08_vaulttunnel_ssrf_netlens_gate_sanitization_clip_and_download(
     assert cdata["obsidian_note_path"].startswith("04_Web_Archive/")
     assert Path(cdata["html_snapshot_path"]).exists()
 
-    # 5. Safe Download to Home Vault: block .exe/.ps1, allow .txt
+    # 5. Safe Download to Home Vault: block .exe/.ps1, preserve long .pdf extension, exclusive non-overwriting duplicates
     bad_dl = client.post("/api/tunnel/download-to-vault", json={"url": "https://example.com/payload.exe"})
     assert bad_dl.status_code == 400
     bad_ps1 = client.post("/api/tunnel/download-to-vault", json={"url": "https://example.com/script.ps1"})
     assert bad_ps1.status_code == 400
 
-    good_dl = client.post("/api/tunnel/download-to-vault", json={"url": "https://example.com/notes.txt"})
-    assert good_dl.status_code == 201
-    assert good_dl.json()["file"]["relative_path"].startswith("Downloads/notes")
+    long_pdf_url = f"https://example.com/{'a' * 140}.pdf"
+    long_pdf = client.post("/api/tunnel/download-to-vault", json={"url": long_pdf_url})
+    assert long_pdf.status_code == 201
+    assert long_pdf.json()["file"]["filename"].endswith(".pdf")
+    assert len(long_pdf.json()["file"]["filename"]) <= 120
+
+    good_dl1 = client.post("/api/tunnel/download-to-vault", json={"url": "https://example.com/notes.txt"})
+    assert good_dl1.status_code == 201
+    rel1 = good_dl1.json()["file"]["relative_path"]
+    assert rel1 == "Downloads/notes.txt"
+
+    good_dl2 = client.post("/api/tunnel/download-to-vault", json={"url": "https://example.com/notes.txt"})
+    assert good_dl2.status_code == 201
+    rel2 = good_dl2.json()["file"]["relative_path"]
+    assert rel2 != rel1
+    assert rel2.startswith("Downloads/notes-") and rel2.endswith(".txt")
+
+    # 5b. DB insert failure must remove the written download file
+    downloads_dir = client.app.state.config.downloads_vault_path
+    before_files = {p.name for p in downloads_dir.iterdir()}
+    orig_connect = client.app.state.db.connect
+
+    @asynccontextmanager
+    async def _failing_connect():
+        raise RuntimeError("simulated db failure")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(client.app.state.db, "connect", _failing_connect)
+    with pytest.raises(RuntimeError, match="simulated db failure"):
+        assert client.portal is not None
+        client.portal.call(client.app.state.vault_tunnel.download_to_home_vault, "https://example.com/orphan.txt")
+    monkeypatch.setattr(client.app.state.db, "connect", orig_connect)
+    after_files = {p.name for p in downloads_dir.iterdir()}
+    assert after_files == before_files
 
     # 6. Wipe ephemeral RAM session
     assert client.delete(f"/api/tunnel/sessions/{sid}").status_code == 200

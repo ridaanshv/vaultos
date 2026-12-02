@@ -136,8 +136,10 @@ async def omnibar_command(
         pending = await hindsight.pending_count()
         active_shares = await vaultgate.active_share_count()
         focus_st = netlens.focus_status()
+        dd_unlocked = deaddrop.is_unlocked()
+        tunnel_session_count = len(vault_tunnel.list_sessions())
         funnel_label = f"ACTIVE ({active_shares})" if active_shares > 0 else "OFF"
-        dd_label = "UNLOCKED" if deaddrop.is_unlocked() else "LOCKED"
+        dd_label = "UNLOCKED" if dd_unlocked else "LOCKED"
         focus_label = f"ON ({focus_st['remaining_seconds']}s)" if focus_st["active"] else "OFF"
         return {
             "status": "ok",
@@ -147,7 +149,7 @@ async def omnibar_command(
                 f"SQLite {wal['journal_mode']} ({wal['fts5_indexed_docs']} FTS5 docs) | "
                 f"Power: {watchdog.current_power_source} | Funnel: {funnel_label} | "
                 f"Focus Shield: {focus_label} | Dead-Drop: {dd_label} | "
-                f"Tunnel Sessions: {len(vault_tunnel.list_sessions())} | Hindsight: {hs_health['status']} ({pending} queued)."
+                f"Tunnel Sessions: {tunnel_session_count} | Hindsight: {hs_health['status']} ({pending} queued)."
             ),
             "data": {
                 "sqlite": wal,
@@ -156,9 +158,9 @@ async def omnibar_command(
                 "funnel": funnel_label,
                 "active_shares": active_shares,
                 "power_source": watchdog.current_power_source,
-                "deaddrop_unlocked": deaddrop.is_unlocked(),
+                "deaddrop_unlocked": dd_unlocked,
                 "focus_mode": focus_st,
-                "tunnel_sessions": len(vault_tunnel.list_sessions()),
+                "tunnel_sessions": tunnel_session_count,
             },
         }
 

@@ -5,6 +5,7 @@ import hashlib
 import mimetypes
 from pathlib import Path
 import re
+import secrets
 import time
 from typing import Any
 from urllib.parse import urljoin, urlparse
@@ -28,6 +29,7 @@ _DANGEROUS_DOWNLOAD_EXTS = frozenset(
     }
 )
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_MAX_DOWNLOAD_NAME_LEN = 120
 
 
 def _extract_links(raw_html: str, base_url: str, limit: int = 40) -> list[dict[str, str]]:
@@ -38,9 +40,14 @@ def _extract_links(raw_html: str, base_url: str, limit: int = 40) -> list[dict[s
         href = str(a.get("href") or "").strip()
         if not href or href.startswith(("#", "javascript:", "mailto:", "tel:", "data:")):
             continue
-        resolved = urljoin(base_url, href)
-        parsed = urlparse(resolved)
-        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        try:
+            resolved = urljoin(base_url, href)
+            parsed = urlparse(resolved)
+            scheme = parsed.scheme
+            hostname = parsed.hostname
+        except ValueError:
+            continue
+        if scheme not in {"http", "https"} or not hostname:
             continue
         if resolved in seen:
             continue
@@ -59,10 +66,46 @@ def _sanitize_download_name(url: str, content_type: str = "") -> str:
         ext = mimetypes.guess_extension(content_type.split(";", 1)[0].strip()) or ".bin"
         leaf = f"tunnel-download-{str(ULID())[:8]}{ext}"
     cleaned = _SAFE_FILENAME_RE.sub("_", leaf).strip("._") or f"download-{str(ULID())[:8]}"
-    ext = Path(cleaned).suffix.lower()
-    if ext in _DANGEROUS_DOWNLOAD_EXTS:
-        raise ValueError(f"Blocked potentially dangerous executable file extension: '{ext}'.")
-    return cleaned[:120]
+    raw_path = Path(cleaned)
+    suffix = raw_path.suffix.lower()
+    stem = raw_path.stem
+    if len(suffix) > 20:
+        stem = cleaned
+        suffix = ""
+    max_stem = max(1, _MAX_DOWNLOAD_NAME_LEN - len(suffix))
+    short_stem = (stem[:max_stem].rstrip("._") or "download")[:max_stem]
+    final_name = f"{short_stem}{suffix}"
+    final_ext = Path(final_name).suffix.lower()
+    if final_ext in _DANGEROUS_DOWNLOAD_EXTS:
+        raise ValueError(f"Blocked potentially dangerous executable file extension: '{final_ext}'.")
+    return final_name
+
+
+def _write_exclusive_download(downloads_dir: Path, filename: str, data_bytes: bytes) -> Path:
+    downloads_dir.mkdir(parents=True, exist_ok=True)
+    root = downloads_dir.resolve()
+    base_path = Path(filename)
+    stem = base_path.stem
+    suffix = base_path.suffix
+
+    for attempt in range(16):
+        if attempt == 0:
+            cand_name = filename
+        else:
+            token = secrets.token_hex(4)
+            max_stem = max(1, _MAX_DOWNLOAD_NAME_LEN - len(suffix) - len(token) - 1)
+            short_stem = (stem[:max_stem].rstrip("._") or "download")[:max_stem]
+            cand_name = f"{short_stem}-{token}{suffix}"
+        candidate = (root / cand_name).resolve()
+        if not candidate.is_relative_to(root):
+            raise PermissionError("Invalid download destination path.")
+        try:
+            with candidate.open("xb") as fh:
+                fh.write(data_bytes)
+            return candidate
+        except FileExistsError:
+            continue
+    raise RuntimeError("Unable to reserve a unique download filename.")
 
 
 class VaultTunnelService:
@@ -152,6 +195,7 @@ class VaultTunnelService:
         if not c_url:
             return {
                 "mode": "builtin_zero_js_airlock",
+                "sidecar_status": "unconfigured",
                 "container_configured": False,
                 "container_reachable": False,
                 "container_url": None,
@@ -164,7 +208,8 @@ class VaultTunnelService:
         except Exception:
             reachable = False
         return {
-            "mode": "docker_sidecar" if reachable else "builtin_zero_js_airlock",
+            "mode": "builtin_zero_js_airlock",
+            "sidecar_status": "reachable" if reachable else "unreachable",
             "container_configured": True,
             "container_reachable": reachable,
             "container_url": c_url if reachable else None,
@@ -177,33 +222,41 @@ class VaultTunnelService:
         client_hostname: str = "vaultos-admin",
     ) -> dict[str, Any]:
         self._purge_expired()
-        current_url = await self._validate_hop(url, client_ip, client_hostname)
-
         max_bytes = self.config.vault_tunnel.max_page_bytes
+        max_redirects = 3
         raw_bytes = bytearray()
         final_status = 0
+        completed_fetch = False
 
-        async with httpx.AsyncClient(
-            timeout=10.0,
-            follow_redirects=False,
-            headers={"User-Agent": "VaultOS-VaultTunnel/1.0", "Accept": "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5"},
-        ) as client:
-            for _ in range(4):
-                async with client.stream("GET", current_url) as resp:
-                    final_status = resp.status_code
-                    if resp.status_code in {301, 302, 303, 307, 308} and resp.headers.get("location"):
-                        next_url = urljoin(current_url, resp.headers["location"])
-                        current_url = await self._validate_hop(next_url, client_ip, client_hostname)
-                        continue
-                    if resp.status_code >= 400:
-                        raise ValueError(f"Remote page returned HTTP {resp.status_code}.")
-                    async for chunk in resp.aiter_bytes(65536):
-                        raw_bytes.extend(chunk)
-                        if len(raw_bytes) > max_bytes:
-                            raise ValueError(f"Remote page exceeds {max_bytes} byte VaultTunnel cap.")
-                    break
+        try:
+            async with asyncio.timeout(15.0):
+                current_url = await self._validate_hop(url, client_ip, client_hostname)
+                async with httpx.AsyncClient(
+                    timeout=10.0,
+                    follow_redirects=False,
+                    headers={"User-Agent": "VaultOS-VaultTunnel/1.0", "Accept": "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5"},
+                ) as client:
+                    for hop in range(max_redirects + 1):
+                        async with client.stream("GET", current_url) as resp:
+                            final_status = resp.status_code
+                            if resp.status_code in {301, 302, 303, 307, 308} and resp.headers.get("location"):
+                                if hop >= max_redirects:
+                                    raise ValueError(f"Exceeded maximum redirect limit ({max_redirects}).")
+                                next_url = urljoin(current_url, resp.headers["location"])
+                                current_url = await self._validate_hop(next_url, client_ip, client_hostname)
+                                continue
+                            if resp.status_code >= 400:
+                                raise ValueError(f"Remote page returned HTTP {resp.status_code}.")
+                            async for chunk in resp.aiter_bytes(65536):
+                                raw_bytes.extend(chunk)
+                                if len(raw_bytes) > max_bytes:
+                                    raise ValueError(f"Remote page exceeds {max_bytes} byte VaultTunnel cap.")
+                            completed_fetch = True
+                            break
+        except TimeoutError as exc:
+            raise ValueError("Remote page fetch timed out.") from exc
 
-        if final_status == 0 or final_status >= 400:
+        if not completed_fetch or final_status < 200 or final_status >= 400:
             raise ValueError(f"Unable to fetch remote page (HTTP {final_status or 'no_response'}).")
 
         raw_html = raw_bytes.decode("utf-8", errors="replace")
@@ -327,76 +380,80 @@ class VaultTunnelService:
         client_hostname: str = "vaultos-admin",
         uploaded_by_node: str | None = None,
     ) -> dict[str, Any]:
-        current_url = await self._validate_hop(url, client_ip, client_hostname)
         max_dl = self.config.vault_tunnel.max_download_bytes
+        max_redirects = 3
         raw_bytes = bytearray()
         content_type = "application/octet-stream"
         final_status = 0
+        completed_fetch = False
 
-        async with httpx.AsyncClient(
-            timeout=15.0,
-            follow_redirects=False,
-            headers={"User-Agent": "VaultOS-VaultTunnel/1.0"},
-        ) as client:
-            for _ in range(4):
-                async with client.stream("GET", current_url) as resp:
-                    final_status = resp.status_code
-                    if resp.status_code in {301, 302, 303, 307, 308} and resp.headers.get("location"):
-                        next_url = urljoin(current_url, resp.headers["location"])
-                        current_url = await self._validate_hop(next_url, client_ip, client_hostname)
-                        continue
-                    if resp.status_code >= 400:
-                        raise ValueError(f"Remote download returned HTTP {resp.status_code}.")
-                    content_type = resp.headers.get("content-type", "application/octet-stream").split(";", 1)[0].strip()
-                    async for chunk in resp.aiter_bytes(65536):
-                        raw_bytes.extend(chunk)
-                        if len(raw_bytes) > max_dl:
-                            raise ValueError(f"Download exceeds {max_dl} byte VaultTunnel cap.")
-                    break
+        try:
+            async with asyncio.timeout(25.0):
+                current_url = await self._validate_hop(url, client_ip, client_hostname)
+                async with httpx.AsyncClient(
+                    timeout=15.0,
+                    follow_redirects=False,
+                    headers={"User-Agent": "VaultOS-VaultTunnel/1.0"},
+                ) as client:
+                    for hop in range(max_redirects + 1):
+                        async with client.stream("GET", current_url) as resp:
+                            final_status = resp.status_code
+                            if resp.status_code in {301, 302, 303, 307, 308} and resp.headers.get("location"):
+                                if hop >= max_redirects:
+                                    raise ValueError(f"Exceeded maximum redirect limit ({max_redirects}).")
+                                next_url = urljoin(current_url, resp.headers["location"])
+                                current_url = await self._validate_hop(next_url, client_ip, client_hostname)
+                                continue
+                            if resp.status_code >= 400:
+                                raise ValueError(f"Remote download returned HTTP {resp.status_code}.")
+                            content_type = resp.headers.get("content-type", "application/octet-stream").split(";", 1)[0].strip()
+                            async for chunk in resp.aiter_bytes(65536):
+                                raw_bytes.extend(chunk)
+                                if len(raw_bytes) > max_dl:
+                                    raise ValueError(f"Download exceeds {max_dl} byte VaultTunnel cap.")
+                            completed_fetch = True
+                            break
+        except TimeoutError as exc:
+            raise ValueError("Remote download timed out.") from exc
 
-        if final_status == 0 or final_status >= 400:
+        if not completed_fetch or final_status < 200 or final_status >= 400:
             raise ValueError(f"Download failed (HTTP {final_status or 'no_response'}).")
 
         filename = _sanitize_download_name(current_url, content_type)
         downloads_dir = self.config.downloads_vault_path
-        downloads_dir.mkdir(parents=True, exist_ok=True)
-        dest = (downloads_dir / filename).resolve()
-        if not dest.is_relative_to(downloads_dir.resolve()):
-            raise PermissionError("Invalid download destination path.")
-        if dest.exists():
-            stem = dest.stem
-            suffix = dest.suffix
-            dest = (downloads_dir / f"{stem}-{str(ULID())[:6]}{suffix}").resolve()
-
         data_bytes = bytes(raw_bytes)
-        await asyncio.to_thread(dest.write_bytes, data_bytes)
+        dest = await asyncio.to_thread(_write_exclusive_download, downloads_dir, filename, data_bytes)
         sha256 = hashlib.sha256(data_bytes).hexdigest()
         rel_path = dest.relative_to(self.config.home_vault_path.resolve()).as_posix()
         now = now_ist_iso()
         file_id = f"vf_{ULID()}"
 
-        async with self.db.connect() as conn:
-            await conn.execute(
-                """
-                INSERT INTO vault_files (
-                    file_id, relative_path, filename, extension, mime_type,
-                    size_bytes, sha256_hash, is_magic_output, uploaded_by_node, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
-                """,
-                (
-                    file_id,
-                    rel_path,
-                    dest.name,
-                    dest.suffix.lower(),
-                    content_type or "application/octet-stream",
-                    len(data_bytes),
-                    sha256,
-                    uploaded_by_node,
-                    now,
-                    now,
-                ),
-            )
-            await conn.commit()
+        try:
+            async with self.db.connect() as conn:
+                await conn.execute(
+                    """
+                    INSERT INTO vault_files (
+                        file_id, relative_path, filename, extension, mime_type,
+                        size_bytes, sha256_hash, is_magic_output, uploaded_by_node, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+                    """,
+                    (
+                        file_id,
+                        rel_path,
+                        dest.name,
+                        dest.suffix.lower(),
+                        content_type or "application/octet-stream",
+                        len(data_bytes),
+                        sha256,
+                        uploaded_by_node,
+                        now,
+                        now,
+                    ),
+                )
+                await conn.commit()
+        except BaseException:
+            await asyncio.to_thread(dest.unlink, True)
+            raise
 
         await self.db.upsert_fts(
             item_id=f"vault:{rel_path}",

@@ -423,6 +423,7 @@ export interface VaultTunnelSessionDetail extends VaultTunnelSessionSummary {
 
 export interface VaultTunnelRuntime {
   mode: 'docker_sidecar' | 'builtin_zero_js_airlock';
+  sidecar_status?: 'unconfigured' | 'reachable' | 'unreachable';
   container_configured: boolean;
   container_reachable: boolean;
   container_url: string | null;

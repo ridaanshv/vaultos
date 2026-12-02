@@ -40,7 +40,7 @@ def today_ist_str() -> str:
 
 class ServerConfig(BaseModel):
     host: str = "127.0.0.1"
-    port: int = 8080
+    port: int = 8480
     dev_mode: bool = True
     funnel_path_prefix: str = "/public/s"
 
@@ -266,6 +266,11 @@ def load_config(config_path: str | Path | None = None) -> VaultOSConfig:
 
     if env_data_dir := os.environ.get("VAULTOS_DATA_DIR"):
         cfg.storage.data_dir = env_data_dir
+    if env_port := os.environ.get("VAULTOS_PORT"):
+        try:
+            cfg.server.port = int(env_port.strip())
+        except ValueError:
+            pass
     if env_dev_mode := os.environ.get("VAULTOS_DEV_MODE"):
         cfg.server.dev_mode = env_dev_mode.strip().lower() in {"1", "true", "yes", "on"}
     if env_hindsight := os.environ.get("HINDSIGHT_URL"):

@@ -19,7 +19,7 @@ def client(tmp_path: Path):
         repo_root=tmp_path,
         server={
             "host": "127.0.0.1",
-            "port": 8080,
+            "port": 8480,
             "dev_mode": True,
             "funnel_path_prefix": "/public/s",
         },

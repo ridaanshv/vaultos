@@ -156,3 +156,11 @@ def build_dns_response(
     # Empty NOERROR response (e.g. AAAA query against IPv4-only local rewrite)
     header = struct.pack("!HHHHHH", tx_id, 0x8180, 1, 0, 0, 0)
     return header + question_slice
+
+
+def build_dns_error_response(tx_id: int, question_slice: bytes, rcode: int) -> bytes:
+    """Build an explicit RFC 1035 error response (e.g. 1=FORMERR, 2=SERVFAIL, 3=NXDOMAIN, 5=REFUSED)."""
+    flags = 0x8180 | (rcode & 0x0F)
+    qdcount = 1 if question_slice else 0
+    header = struct.pack("!HHHHHH", tx_id & 0xFFFF, flags, qdcount, 0, 0, 0)
+    return header + question_slice

@@ -26,12 +26,12 @@ uv sync --extra dev
 uv run pytest -v
 ```
 
-### 3. Start VaultOS (API + Built PWA on Port 8080)
+### 3. Start VaultOS (API + Built PWA on Port 8480)
 ```powershell
 cd backend
-uv run uvicorn main:app --host 127.0.0.1 --port 8080
+uv run uvicorn main:app --host 127.0.0.1 --port 8480
 ```
-Open `http://127.0.0.1:8080` in your browser (or bind to your Tailscale IP from `config/vaultos.yaml`).
+Open `http://127.0.0.1:8480` in your browser (or bind to your Tailscale IP from `config/vaultos.yaml`).
 
 ### 4. Optional Tier 3 Hindsight Sidecar
 ```powershell

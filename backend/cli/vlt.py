@@ -12,12 +12,12 @@ import httpx
 
 
 def _base_url(cli_url: str | None) -> str:
-    return (cli_url or os.environ.get("VAULTOS_URL") or "http://127.0.0.1:8080").rstrip("/")
+    return (cli_url or os.environ.get("VAULTOS_URL") or "http://127.0.0.1:8480").rstrip("/")
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="vlt", description="VaultOS Companion CLI over Tailscale")
-    parser.add_argument("--url", default=None, help="VaultOS server URL (default: $VAULTOS_URL or http://127.0.0.1:8080)")
+    parser.add_argument("--url", default=None, help="VaultOS server URL (default: $VAULTOS_URL or http://127.0.0.1:8480)")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("status", help="Show VaultOS Spine & Watchdog status")

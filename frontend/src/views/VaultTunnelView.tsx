@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   api,
   type VaultTunnelRuntime,
@@ -33,6 +33,13 @@ export const VaultTunnelView: React.FC<VaultTunnelViewProps> = ({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const selectGenRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      selectGenRef.current += 1;
+    };
+  }, []);
 
   const loadSessions = useCallback(async () => {
     if (!isAdmin) {
@@ -60,6 +67,7 @@ export const VaultTunnelView: React.FC<VaultTunnelViewProps> = ({
     async (targetUrl: string) => {
       const clean = targetUrl.trim();
       if (!clean) return;
+      selectGenRef.current += 1;
       setBusy(true);
       setError(null);
       setNotice(null);
@@ -88,12 +96,15 @@ export const VaultTunnelView: React.FC<VaultTunnelViewProps> = ({
   }, [isAdmin, initialUrl, onConsumeInitialUrl, launchTarget]);
 
   const handleSelectSession = async (sessionId: string) => {
+    const gen = ++selectGenRef.current;
     setError(null);
     try {
       const res = await api.getTunnelSession(sessionId);
+      if (gen !== selectGenRef.current) return;
       setActiveSession(res.session);
       setUrlInput(res.session.url);
     } catch (err) {
+      if (gen !== selectGenRef.current) return;
       setError(err instanceof Error ? err.message : 'Unable to load session.');
     }
   };
@@ -134,6 +145,7 @@ export const VaultTunnelView: React.FC<VaultTunnelViewProps> = ({
   };
 
   const handleCloseSession = async (sessionId: string) => {
+    selectGenRef.current += 1;
     setError(null);
     try {
       await api.closeTunnelSession(sessionId);
@@ -191,7 +203,9 @@ export const VaultTunnelView: React.FC<VaultTunnelViewProps> = ({
           <div className="kpi-value" style={{ fontSize: '1.05rem' }}>
             {runtime?.mode === 'docker_sidecar' ? 'Docker Sidecar' : 'Zero-JS Airlock'}
           </div>
-          <div className="panel-meta">SSRF + NetLens gated</div>
+          <div className="panel-meta">
+            {runtime?.container_reachable ? 'SSRF + NetLens gated (Sidecar ready)' : 'SSRF + NetLens gated'}
+          </div>
         </div>
         <div className="kpi-card">
           <div className="kpi-label">Active RAM Sessions</div>

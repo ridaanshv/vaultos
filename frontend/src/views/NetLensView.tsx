@@ -47,6 +47,19 @@ export const NetLensView: React.FC<NetLensViewProps> = ({ isAdmin, onDataMutated
     void loadAll();
   }, [loadAll]);
 
+  const focusActive = stats?.focus_mode.active ?? false;
+  const focusRemaining = stats?.focus_mode.remaining_seconds ?? 0;
+
+  useEffect(() => {
+    if (!focusActive) return undefined;
+    const delayMs = Math.max(1_000, Math.min(30_000, (focusRemaining + 1) * 1_000));
+    const timerId = window.setTimeout(() => {
+      void loadAll();
+      onDataMutated();
+    }, delayMs);
+    return () => window.clearTimeout(timerId);
+  }, [focusActive, focusRemaining, loadAll, onDataMutated]);
+
   const handleFocus = async (enabled: boolean, minutes = 60) => {
     setBusy(true);
     setError(null);

@@ -47,7 +47,7 @@ def client(tmp_path: Path):
         repo_root=tmp_path,
         server={
             "host": "127.0.0.1",
-            "port": 8080,
+            "port": 8480,
             "dev_mode": True,
             "funnel_path_prefix": "/public/s",
         },
@@ -286,7 +286,7 @@ def test_mod03_docforge_exif_pdf_snapreceipt_ocr_and_ssrf_guard(client: TestClie
         "/api/docforge/jobs",
         json={
             "job_type": "LINKROT_ARCHIVE",
-            "input_payload": {"url": "http://127.0.0.1:8080/api/spine/status"},
+            "input_payload": {"url": "http://127.0.0.1:8480/api/spine/status"},
             "run_immediately": True,
         },
     )
@@ -298,7 +298,7 @@ def test_mod03_docforge_exif_pdf_snapreceipt_ocr_and_ssrf_guard(client: TestClie
         "/api/docforge/jobs",
         json={
             "job_type": "LINKROT_ARCHIVE",
-            "input_payload": {"url": "http://100.107.251.51:8080/api/spine/status"},
+            "input_payload": {"url": "http://100.107.251.51:8480/api/spine/status"},
             "run_immediately": True,
         },
     )

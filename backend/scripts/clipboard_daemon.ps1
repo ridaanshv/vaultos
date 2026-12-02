@@ -3,7 +3,7 @@
 # Secrets matching API token heuristics are automatically rejected server-side.
 
 param(
-    [string]$VaultOSUrl = "http://127.0.0.1:8080",
+    [string]$VaultOSUrl = "http://127.0.0.1:8480",
     [int]$PollSeconds = 2
 )
 

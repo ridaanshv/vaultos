@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 import ipaddress
 import re
 import socket
+import struct
 import time
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,7 @@ from core.event_bus import EventBus, SystemEvent
 from modules.netlens.dns_wire import (
     QTYPE_BY_NAME,
     QTYPE_NAMES,
+    build_dns_error_response,
     build_dns_query,
     build_dns_response,
     parse_dns_question,
@@ -54,15 +56,42 @@ def _load_hosts_file_sync(path: Path) -> set[str]:
 
 
 class _NetLensUDPProtocol(asyncio.DatagramProtocol):
-    def __init__(self, service: NetLensService) -> None:
+    def __init__(self, service: NetLensService, max_inflight: int = 64) -> None:
         self.service = service
         self.transport: asyncio.DatagramTransport | None = None
+        self._tasks: set[asyncio.Task[None]] = set()
+        self._max_inflight = max(1, max_inflight)
 
     def connection_made(self, transport: asyncio.BaseTransport) -> None:
         self.transport = transport  # type: ignore[assignment]
 
+    def connection_lost(self, exc: Exception | None) -> None:
+        for task in list(self._tasks):
+            if not task.done():
+                task.cancel()
+        self._tasks.clear()
+
+    def _safe_sendto(self, payload: bytes, addr: tuple[str, int]) -> None:
+        if self.transport is None:
+            return
+        try:
+            self.transport.sendto(payload, addr)
+        except OSError:
+            pass
+
     def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
-        asyncio.create_task(self._handle(data, addr))
+        if self.transport is None:
+            return
+        if len(self._tasks) >= self._max_inflight:
+            try:
+                tx_id, _domain, _qt, _qc, question_slice = parse_dns_question(data)
+                self._safe_sendto(build_dns_error_response(tx_id, question_slice, rcode=5), addr)
+            except ValueError:
+                pass
+            return
+        task = asyncio.create_task(self._handle(data, addr))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
 
     async def _handle(self, data: bytes, addr: tuple[str, int]) -> None:
         if self.transport is None:
@@ -70,6 +99,10 @@ class _NetLensUDPProtocol(asyncio.DatagramProtocol):
         try:
             tx_id, domain, qtype_int, _qclass, question_slice = parse_dns_question(data)
         except ValueError:
+            if len(data) >= 12:
+                tx_id, flags = struct.unpack("!HH", data[:4])
+                if (flags & 0x8000) == 0:
+                    self._safe_sendto(build_dns_error_response(tx_id, b"", rcode=1), addr)
             return
 
         qtype_name = QTYPE_NAMES.get(qtype_int, f"TYPE{qtype_int}")
@@ -83,7 +116,9 @@ class _NetLensUDPProtocol(asyncio.DatagramProtocol):
             )
             wire_resp = result.get("wire_response")
             if isinstance(wire_resp, (bytes, bytearray)):
-                self.transport.sendto(bytes(wire_resp), addr)
+                self._safe_sendto(bytes(wire_resp), addr)
+            elif str(result["action"]) == "ALLOWED":
+                self._safe_sendto(build_dns_error_response(tx_id, question_slice, rcode=2), addr)
             else:
                 fallback = build_dns_response(
                     tx_id=tx_id,
@@ -92,9 +127,11 @@ class _NetLensUDPProtocol(asyncio.DatagramProtocol):
                     action=str(result["action"]),
                     ip_str=result.get("resolved_ip"),
                 )
-                self.transport.sendto(fallback, addr)
+                self._safe_sendto(fallback, addr)
+        except ValueError:
+            self._safe_sendto(build_dns_error_response(tx_id, question_slice, rcode=3), addr)
         except Exception:
-            return
+            self._safe_sendto(build_dns_error_response(tx_id, question_slice, rcode=2), addr)
 
 
 class NetLensService:

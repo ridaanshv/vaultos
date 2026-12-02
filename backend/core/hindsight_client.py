@@ -274,32 +274,34 @@ class HindsightClient:
                 cur = await conn.execute(
                     "SELECT queue_id, bank_id, content_text, metadata_json FROM hindsight_sync_queue WHERE status = 'PENDING' ORDER BY created_at ASC"
                 )
-                rows = await cur.fetchall()
-                async with httpx.AsyncClient(timeout=3.0) as client:
-                    for row in rows:
-                        attempted += 1
-                        try:
-                            metadata = json.loads(row["metadata_json"])
-                        except Exception:
-                            metadata = {}
-                        try:
-                            resp = await client.post(
-                                f"{self.base_url}/v1/default/banks/{row['bank_id']}/memories",
-                                json={
-                                    "bank_id": row["bank_id"],
-                                    "content": row["content_text"],
-                                    "metadata": metadata,
-                                },
-                            )
-                            if 200 <= resp.status_code < 300:
+                rows = [dict(r) for r in await cur.fetchall()]
+
+            async with httpx.AsyncClient(timeout=3.0) as client:
+                for row in rows:
+                    attempted += 1
+                    try:
+                        metadata = json.loads(row["metadata_json"])
+                    except Exception:
+                        metadata = {}
+                    try:
+                        resp = await client.post(
+                            f"{self.base_url}/v1/default/banks/{row['bank_id']}/memories",
+                            json={
+                                "bank_id": row["bank_id"],
+                                "content": row["content_text"],
+                                "metadata": metadata,
+                            },
+                        )
+                        if 200 <= resp.status_code < 300:
+                            async with self.db.connect() as conn:
                                 await conn.execute(
                                     "UPDATE hindsight_sync_queue SET status = 'SYNCED', synced_at = ? WHERE queue_id = ?",
                                     (now_ist_iso(), row["queue_id"]),
                                 )
-                                synced += 1
-                        except Exception:
-                            break
-                await conn.commit()
+                                await conn.commit()
+                            synced += 1
+                    except Exception:
+                        break
 
             remaining = await self.pending_count()
             return {

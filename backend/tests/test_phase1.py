@@ -18,7 +18,7 @@ from main import create_app
 def test_app(tmp_path: Path):
     cfg = VaultOSConfig(
         repo_root=tmp_path,
-        server=ServerConfig(host="127.0.0.1", port=8080, dev_mode=True),
+        server=ServerConfig(host="127.0.0.1", port=8480, dev_mode=True),
         storage=StorageConfig(
             data_dir=str(tmp_path / "vault_data"),
             database_filename="vaultos.db",
@@ -119,7 +119,7 @@ def test_sec01_reverse_proxy_loopback_cannot_escalate_to_admin(client: TestClien
 
 
 def test_sec02_dns_rebinding_and_cross_site_csrf_blocked(client: TestClient):
-    rebind = client.get("/api/spine/status", headers={"Host": "rebind.attacker.example:8080"})
+    rebind = client.get("/api/spine/status", headers={"Host": "rebind.attacker.example:8480"})
     assert rebind.status_code == 403
     assert "DNS rebinding" in rebind.json()["detail"]
 

@@ -62,7 +62,7 @@ To maximize reliability on a secondary home server PC while keeping RAM overhead
 
 * **DNS Engine (NetLens):** Embedded Python `dnslib` asynchronous DNS proxy server or managed **CoreDNS / AdGuard Home** binary controlled and queried via local REST/socket API on port `53` bound to the Tailscale interface IP.
 
-* **Tailscale Serve & Funnel Controller (`MOD-11`):** Programmatic wrapper around the local `tailscaled` Serve/Funnel API (`tailscale funnel --bg --set-path=/public/s http://127.0.0.1:8080/public/s`) so the public internet can *only* ever reach the `/public/s` path prefix and never the root dashboard `/` or `/api/*`.
+* **Tailscale Serve & Funnel Controller (`MOD-11`):** Programmatic wrapper around the local `tailscaled` Serve/Funnel API (`tailscale funnel --bg --set-path=/public/s http://127.0.0.1:8480/public/s`) so the public internet can *only* ever reach the `/public/s` path prefix and never the root dashboard `/` or `/api/*`.
 
 * **Shared Knowledge & AI Memory Stack:**
 
@@ -331,7 +331,7 @@ Upgrades your existing ClipDrop app with deep system integration and five power 
 
    * Clicking the QR icon on any ClipDrop item or Home Vault file renders an instant high-contrast QR code:
 
-     * **Mode A (Default - Private Tailnet QR):** Encodes `http://100.x.y.z:8080/c/<clip_id>` for instant transfer to your own Android phone over Tailscale.
+     * **Mode A (Default - Private Tailnet QR):** Encodes `http://100.x.y.z:8480/c/<clip_id>` for instant transfer to your own Android phone over Tailscale.
 
      * **Mode B (1-Tap Guest Funnel QR):** Generates a 15-minute, 1-download **VaultGate (`MOD-11`)** Funnel URL (`https://<node>.<tailnet>.ts.net/public/s/<token>`) and encodes it as a QR code on your monitor or phone screen so a classmate, friend, or lab partner standing next to you can scan it with their phone camera and grab the file immediately without needing Tailscale installed.
 
@@ -481,7 +481,7 @@ Purpose-built to solve multi-PC development drift when working across your Main 
 
 Bridges your Android phone's notification stream to your desktop screens over Tailscale.
 
-* **Android Side:** Uses a lightweight webhook forwarder (Tasker, MacroDroid, Notification Forwarder, or a minimal custom Android companion service inside the PWA/WebAPK) that filters incoming notifications for OTP keywords (`OTP`, `verification code`, `passcode`, `delivery pin`, bank sender IDs) and sends an HTTP POST to `http://<Server_Tailscale_IP>:8080/api/pinghub/ingest`.
+* **Android Side:** Uses a lightweight webhook forwarder (Tasker, MacroDroid, Notification Forwarder, or a minimal custom Android companion service inside the PWA/WebAPK) that filters incoming notifications for OTP keywords (`OTP`, `verification code`, `passcode`, `delivery pin`, bank sender IDs) and sends an HTTP POST to `http://<Server_Tailscale_IP>:8480/api/pinghub/ingest`.
 
 * **Server Side:**
 
@@ -500,7 +500,7 @@ Provides a secure, self-destructing airlock for sharing specific files from **Ho
   * VaultGate never exposes the root `/` of VaultOS to Tailscale Funnel. Instead, it configures `tailscaled` to mount Funnel **exclusively** on the `/public/s` sub-path:
 
     ```
-    tailscale funnel --bg --set-path=/public/s http://127.0.0.1:8080/public/s
+    tailscale funnel --bg --set-path=/public/s http://127.0.0.1:8480/public/s
     
     ```
 
@@ -815,7 +815,7 @@ vaultos/
 
 ## 9. REST & WebSocket API Contract
 
-All internal endpoints are served over `http://<Server_Tailscale_IP>:8080` and protected by `TailscaleWhoIsMiddleware`. External Funnel traffic can *only* reach `/public/s/*`.
+All internal endpoints are served over `http://<Server_Tailscale_IP>:8480` and protected by `TailscaleWhoIsMiddleware`. External Funnel traffic can *only* reach `/public/s/*`.
 
 ### 9.1 Spine & Shared Memory Endpoints (Tailnet Only)
 
