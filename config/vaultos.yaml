@@ -1,0 +1,57 @@
+server:
+  host: "127.0.0.1"
+  port: 8080
+  dev_mode: true
+  funnel_path_prefix: "/public/s"
+
+storage:
+  data_dir: "./vault_data"
+  database_filename: "vaultos.db"
+  obsidian_subpath: "storage/ObsidianVault"
+
+tailscale:
+  # Leave empty to automatically treat the local Tailscale self-node as ADMIN.
+  # Add explicit login emails or node hostnames to restrict ADMIN access on a shared Tailnet.
+  admin_logins: []
+  admin_nodes: []
+  whois_cache_ttl_seconds: 60
+  linux_socket_path: "/var/run/tailscale/tailscaled.sock"
+
+memory:
+  hindsight_url: "http://127.0.0.1:8888"
+  hindsight_bank_id: "vaultos-main"
+  timezone_offset: "+05:30"
+
+watchdog:
+  fast_interval_seconds: 15
+  deep_interval_seconds: 300
+  lan_gateway_ip: "192.168.1.1"
+  wan_canary_host: "1.1.1.1"
+  low_battery_threshold: 20.0
+  enable_web_terminal: true
+  enable_network_probes: true
+
+lan_radar:
+  scan_interval_seconds: 60
+  main_pc_mac: ""
+  main_pc_ip: ""
+  main_pc_tailscale_ip: ""
+  main_pc_sleep_webhook_url: ""
+  broadcast_ip: "255.255.255.255"
+  broadcast_port: 9
+
+deaddrop:
+  session_ttl_seconds: 900
+  argon2_time_cost: 3
+  argon2_memory_cost: 65536
+  argon2_parallelism: 4
+
+notifier:
+  ntfy_url: ""
+  ntfy_topic: "vaultos-alerts"
+  telegram_bot_token: ""
+  telegram_chat_id: ""
+
+backup:
+  backup_dir_subpath: "backups"
+  main_pc_sync_path: ""

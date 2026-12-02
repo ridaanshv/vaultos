@@ -1,0 +1,39 @@
+:root {
+  color-scheme: light dark;
+
+  &:has(> head > meta[name='color-scheme'][content='dark']) {
+    color-scheme: dark;
+  }
+
+  &:has(> head > meta[name='color-scheme'][content='light']) {
+    color-scheme: light;
+  }
+
+  /* Verified WCAG AA Architectural Light + Dark Tokens */
+  --bg-canvas: light-dark(#F4F2EC, #121315);
+  --bg-surface: light-dark(#FFFFFF, #1C1E21);
+  --bg-raised: light-dark(#ECE9E0, #25282D);
+  --border-hairline: light-dark(#D5D0C5, #2E3238);
+  --border-strong: light-dark(#9C9689, #525862);
+  --border-subtle: var(--border-hairline);
+
+  --ink-primary: light-dark(#18191B, #EFECE6);
+  --ink-muted: light-dark(#52555A, #A3A7AE);
+
+  --accent: light-dark(#A83B18, #E0724A);
+  --accent-hover: light-dark(#8F3012, #EB8662);
+  --accent-ink: light-dark(#FFFFFF, #121315);
+  --accent-soft: light-dark(#F6E8E2, #2B1F1B);
+
+  --status-ok: light-dark(#1F6E43, #59C48A);
+  --status-warn: light-dark(#9A4D00, #E5A93C);
+  --status-danger: light-dark(#9B1C1C, #F28B82);
+
+  --font-serif: 'Newsreader', Georgia, serif;
+  --font-sans: 'Work Sans', system-ui, -apple-system, sans-serif;
+  --font-mono: 'DM Mono', ui-monospace, SFMono-Regular, monospace;
+
+  --radius-control: 4px;
+  --radius-tag: 3px;
+  --shadow-modal: light-dark(0 16px 40px rgba(24, 25, 27, 0.16), 0 20px 48px rgba(0, 0, 0, 0.55));
+}
