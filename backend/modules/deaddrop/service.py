@@ -49,6 +49,7 @@ class DeadDropService:
         self._unlock_lock = asyncio.Lock()
         self._failed_unlock_attempts: int = 0
         self._lockout_until_mono: float = 0.0
+        self._state_seq: int = 0
 
     def _derive_kek_sync(self, passphrase: str, salt: bytes) -> bytes:
         return hash_secret_raw(
@@ -93,6 +94,7 @@ class DeadDropService:
         return bytes(self._kek)
 
     def lock(self, reason: str = "manual") -> dict[str, Any]:
+        self._state_seq += 1
         was_unlocked = self._kek is not None
         self._wipe_kek()
         return {"locked": True, "was_unlocked": was_unlocked, "reason": reason}
@@ -109,6 +111,7 @@ class DeadDropService:
             if not passphrase or len(passphrase) < 8:
                 raise ValueError("Master Passphrase must be at least 8 characters.")
 
+            start_seq = self._state_seq
             meta_path = self.config.deaddrop_meta_path
             meta_path.parent.mkdir(parents=True, exist_ok=True)
             initialized_now = False
@@ -116,6 +119,8 @@ class DeadDropService:
             if not meta_path.exists():
                 salt = secrets.token_bytes(32)
                 kek = await asyncio.to_thread(self._derive_kek_sync, passphrase, salt)
+                if self._state_seq != start_seq:
+                    raise DeadDropLockedError("Unlock superseded by a concurrent lock request.")
                 v_nonce = secrets.token_bytes(12)
                 v_ct = AESGCM(kek).encrypt(v_nonce, _VERIFIER_PLAINTEXT, _VERIFIER_AAD)
                 meta = {
@@ -163,12 +168,18 @@ class DeadDropService:
                             "Too many failed Master Passphrase attempts. Vault unlock locked out for 60s."
                         ) from exc
                     raise ValueError("Invalid Master Passphrase.") from exc
+                if self._state_seq != start_seq:
+                    raise DeadDropLockedError("Unlock superseded by a concurrent lock request.")
 
-            self._failed_unlock_attempts = 0
-            self._lockout_until_mono = 0.0
-            self._wipe_kek()
-            self._kek = bytearray(kek)
-            self._unlocked_until = time.monotonic() + self.config.deaddrop.session_ttl_seconds
+            # Complete all fallible status/event work BEFORE publishing the unlocked KEK in RAM
+            async with self.db.connect() as conn:
+                cnt_row = await (await conn.execute("SELECT COUNT(*) FROM deaddrop_secrets")).fetchone()
+                secret_count = int(cnt_row[0]) if cnt_row else 0
+                cur = await conn.execute("SELECT DISTINCT project_scope FROM deaddrop_secrets ORDER BY project_scope ASC")
+                scopes = [str(r["project_scope"]) for r in await cur.fetchall()]
+
+            if self._state_seq != start_seq:
+                raise DeadDropLockedError("Unlock superseded by a concurrent lock request.")
 
             await self.event_bus.emit(
                 SystemEvent(
@@ -178,7 +189,26 @@ class DeadDropService:
                     payload={"message": "Dead-Drop vault unlocked in volatile RAM (zero plaintext persisted)."},
                 )
             )
-            return await self.get_status()
+
+            if self._state_seq != start_seq:
+                raise DeadDropLockedError("Unlock superseded by a concurrent lock request.")
+
+            self._failed_unlock_attempts = 0
+            self._lockout_until_mono = 0.0
+            self._wipe_kek()
+            self._kek = bytearray(kek)
+            ttl = self.config.deaddrop.session_ttl_seconds
+            self._unlocked_until = time.monotonic() + ttl
+            self._state_seq += 1
+
+            return {
+                "initialized": True,
+                "unlocked": True,
+                "expires_in_seconds": ttl,
+                "session_ttl_seconds": ttl,
+                "secret_count": secret_count,
+                "scopes": scopes,
+            }
 
     async def get_status(self) -> dict[str, Any]:
         unlocked = self.is_unlocked()

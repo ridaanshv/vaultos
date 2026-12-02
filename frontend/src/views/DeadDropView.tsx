@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   api,
   type DeadDropSecretMeta,
@@ -26,19 +26,42 @@ export const DeadDropView: React.FC<DeadDropViewProps> = ({ isAdmin, onDataMutat
   const [secretType, setSecretType] = useState<DeadDropSecretMeta['secret_type']>('KEY_VALUE');
   const [secretValue, setSecretValue] = useState('');
   const [dotenvPreview, setDotenvPreview] = useState<string | null>(null);
+  const [unlockDeadlineMs, setUnlockDeadlineMs] = useState<number | null>(null);
+  const sessionEpochRef = useRef(0);
+  const unlockDeadlineMsRef = useRef<number | null>(null);
+
+  const expireLocalUnlock = useCallback(() => {
+    sessionEpochRef.current += 1;
+    unlockDeadlineMsRef.current = null;
+    setUnlockDeadlineMs(null);
+    setRevealed({});
+    setDotenvPreview(null);
+    setStatus((prev) => (prev ? { ...prev, unlocked: false, expires_in_seconds: 0 } : prev));
+  }, []);
 
   const loadAll = useCallback(async () => {
     if (!isAdmin) {
       setLoading(false);
       return;
     }
+    const loadEpoch = sessionEpochRef.current;
     setLoading(true);
     setError(null);
     try {
       const [st, sec] = await Promise.all([api.getDeadDropStatus(), api.listDeadDropSecrets()]);
+      if (sessionEpochRef.current !== loadEpoch) {
+        return;
+      }
       setStatus(st);
       setSecrets(sec.secrets);
-      if (!st.unlocked) {
+      if (st.unlocked && st.expires_in_seconds > 0) {
+        const deadline = Date.now() + st.expires_in_seconds * 1000;
+        unlockDeadlineMsRef.current = deadline;
+        setUnlockDeadlineMs(deadline);
+      } else {
+        sessionEpochRef.current += 1;
+        unlockDeadlineMsRef.current = null;
+        setUnlockDeadlineMs(null);
         setRevealed({});
         setDotenvPreview(null);
       }
@@ -52,6 +75,31 @@ export const DeadDropView: React.FC<DeadDropViewProps> = ({ isAdmin, onDataMutat
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    if (unlockDeadlineMs === null) return;
+    const remainingMs = unlockDeadlineMs - Date.now();
+    if (remainingMs <= 0) {
+      expireLocalUnlock();
+      return;
+    }
+    const timeoutId = window.setTimeout(() => {
+      expireLocalUnlock();
+    }, remainingMs);
+    const intervalId = window.setInterval(() => {
+      const leftMs = unlockDeadlineMs - Date.now();
+      if (leftMs <= 0) {
+        expireLocalUnlock();
+        return;
+      }
+      const leftSec = Math.max(0, Math.ceil(leftMs / 1000));
+      setStatus((prev) => (prev && prev.unlocked ? { ...prev, expires_in_seconds: leftSec } : prev));
+    }, 1000);
+    return () => {
+      window.clearTimeout(timeoutId);
+      window.clearInterval(intervalId);
+    };
+  }, [unlockDeadlineMs, expireLocalUnlock]);
 
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -75,10 +123,9 @@ export const DeadDropView: React.FC<DeadDropViewProps> = ({ isAdmin, onDataMutat
   const handleLock = async () => {
     setBusy(true);
     setError(null);
+    expireLocalUnlock();
     try {
       await api.lockDeadDrop();
-      setRevealed({});
-      setDotenvPreview(null);
       setNotice('Dead-Drop vault locked and RAM key wiped.');
       await loadAll();
       onDataMutated();
@@ -115,22 +162,62 @@ export const DeadDropView: React.FC<DeadDropViewProps> = ({ isAdmin, onDataMutat
   };
 
   const handleReveal = async (secretId: string) => {
+    if (!status?.unlocked || (unlockDeadlineMsRef.current !== null && Date.now() >= unlockDeadlineMsRef.current)) {
+      expireLocalUnlock();
+      return;
+    }
+    const reqEpoch = sessionEpochRef.current;
     setError(null);
     try {
       const res = await api.revealDeadDropSecret(secretId);
+      if (
+        sessionEpochRef.current !== reqEpoch ||
+        (unlockDeadlineMsRef.current !== null && Date.now() >= unlockDeadlineMsRef.current)
+      ) {
+        return;
+      }
+      if (status.session_ttl_seconds > 0) {
+        const nextDeadline = Date.now() + status.session_ttl_seconds * 1000;
+        unlockDeadlineMsRef.current = nextDeadline;
+        setUnlockDeadlineMs(nextDeadline);
+      }
       setRevealed((prev) => ({ ...prev, [secretId]: res.value }));
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to decrypt secret.');
+      const msg = err instanceof Error ? err.message : 'Unable to decrypt secret.';
+      if (msg.toLowerCase().includes('locked')) {
+        expireLocalUnlock();
+      }
+      setError(msg);
     }
   };
 
   const handleExportDotenv = async (targetScope: string) => {
+    if (!status?.unlocked || (unlockDeadlineMsRef.current !== null && Date.now() >= unlockDeadlineMsRef.current)) {
+      expireLocalUnlock();
+      return;
+    }
+    const reqEpoch = sessionEpochRef.current;
     setError(null);
     try {
       const res = await api.exportDeadDropDotenv(targetScope);
+      if (
+        sessionEpochRef.current !== reqEpoch ||
+        (unlockDeadlineMsRef.current !== null && Date.now() >= unlockDeadlineMsRef.current)
+      ) {
+        return;
+      }
+      if (status.session_ttl_seconds > 0) {
+        const nextDeadline = Date.now() + status.session_ttl_seconds * 1000;
+        unlockDeadlineMsRef.current = nextDeadline;
+        setUnlockDeadlineMs(nextDeadline);
+      }
       setDotenvPreview(res.dotenv || '# No KEY_VALUE or DOTENV_BUNDLE secrets in this scope');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to export .env bundle.');
+      const msg = err instanceof Error ? err.message : 'Unable to export .env bundle.';
+      if (msg.toLowerCase().includes('locked')) {
+        expireLocalUnlock();
+      }
+      setError(msg);
     }
   };
 

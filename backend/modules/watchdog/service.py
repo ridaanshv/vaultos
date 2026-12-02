@@ -51,8 +51,8 @@ class WatchdogService:
         self.simulated_battery_percent: float | None = None
         self.current_power_source: str = "AC_MAINS"
         self.current_battery_percent: float | None = None
-        self.disk_smart_healthy: int = 1
-        self.disk_smart_summary: str = "OK"
+        self.disk_smart_healthy: int = -1
+        self.disk_smart_summary: str = "Unknown (pending SMART check)"
         self.last_lan_ping_ms: float | None = None
         self.last_wan_ping_ms: float | None = None
         self._last_deep_check: float = 0.0
@@ -106,36 +106,88 @@ class WatchdogService:
             pass
         return "AC_MAINS", None
 
+    @staticmethod
+    async def _run_probe_cmd(*args: str, timeout: float = 3.0) -> tuple[int | None, bytes]:
+        proc: asyncio.subprocess.Process | None = None
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *args,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+            return proc.returncode, stdout or b""
+        except Exception:
+            return None, b""
+        finally:
+            if proc is not None and proc.returncode is None:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+                await proc.wait()
+
     async def _probe_smart_health(self) -> tuple[int, str]:
         try:
             smartctl = shutil.which("smartctl")
             if smartctl:
-                proc = await asyncio.create_subprocess_exec(
-                    smartctl, "--scan", "--json",
-                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
-                )
-                stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=3.0)
-                if proc.returncode == 0 and stdout:
-                    return 1, "SMART healthy (smartctl)"
+                _, scan_out = await self._run_probe_cmd(smartctl, "--scan", "--json", timeout=3.0)
+                if scan_out:
+                    try:
+                        scan_data = json.loads(scan_out.decode("utf-8", errors="replace"))
+                    except Exception:
+                        scan_data = {}
+                    devices = [
+                        str(d.get("name") or "").strip()
+                        for d in (scan_data.get("devices") or [])
+                        if isinstance(d, dict) and str(d.get("name") or "").strip()
+                    ]
+                    if devices:
+                        passed_count = 0
+                        failed_count = 0
+                        for dev_name in devices:
+                            _, h_out = await self._run_probe_cmd(smartctl, "-H", "--json", dev_name, timeout=3.0)
+                            if not h_out:
+                                continue
+                            try:
+                                h_data = json.loads(h_out.decode("utf-8", errors="replace"))
+                            except Exception:
+                                continue
+                            smart_st = h_data.get("smart_status")
+                            if isinstance(smart_st, dict) and isinstance(smart_st.get("passed"), bool):
+                                if smart_st["passed"]:
+                                    passed_count += 1
+                                else:
+                                    failed_count += 1
+                        if failed_count > 0:
+                            return 0, f"UNHEALTHY ({failed_count} disk(s) failing SMART)"
+                        if passed_count == len(devices):
+                            return 1, f"SMART healthy ({passed_count} disk(s))"
+
             if os.name == "nt":
-                proc = await asyncio.create_subprocess_exec(
-                    "powershell", "-NoProfile", "-Command",
+                rc, ps_out = await self._run_probe_cmd(
+                    "powershell",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
                     "Get-PhysicalDisk | Select-Object FriendlyName,HealthStatus | ConvertTo-Json -Compress",
-                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                    timeout=4.0,
                 )
-                stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=4.0)
-                if proc.returncode == 0 and stdout:
-                    raw = stdout.decode("utf-8", errors="replace").strip()
+                if rc == 0 and ps_out:
+                    raw = ps_out.decode("utf-8", errors="replace").strip()
                     if raw:
                         parsed = json.loads(raw)
-                        disks = parsed if isinstance(parsed, list) else [parsed]
-                        unhealthy = [d for d in disks if str(d.get("HealthStatus", "")).lower() != "healthy"]
-                        if unhealthy:
-                            return 0, f"DEGRADED ({len(unhealthy)} disk(s))"
-                        return 1, f"Healthy ({len(disks)} physical disk(s))"
+                        disks = [d for d in (parsed if isinstance(parsed, list) else [parsed]) if isinstance(d, dict)]
+                        if disks:
+                            statuses = [str(d.get("HealthStatus") or "").strip().lower() for d in disks]
+                            degraded = sum(1 for s in statuses if s in {"unhealthy", "warning", "degraded", "failed"})
+                            if degraded > 0:
+                                return 0, f"DEGRADED ({degraded} disk(s))"
+                            if all(s == "healthy" for s in statuses):
+                                return 1, f"Healthy ({len(disks)} physical disk(s))"
         except Exception:
             pass
-        return 1, "Healthy (OS probe)"
+        return -1, "Unknown (SMART probe unavailable)"
 
     async def apply_power_state(self, power_source: str, battery_percent: float | None = None) -> dict[str, Any]:
         normalized = power_source.upper()
@@ -307,7 +359,8 @@ class WatchdogService:
             "cpu_temp_celsius": cpu_temp,
             "ram_used_percent": round(float(mem.percent), 1),
             "disk_vault_free_gb": disk_free_gb,
-            "disk_smart_healthy": bool(self.disk_smart_healthy),
+            "disk_smart_healthy": True if self.disk_smart_healthy == 1 else (False if self.disk_smart_healthy == 0 else None),
+            "disk_smart_status": "HEALTHY" if self.disk_smart_healthy == 1 else ("UNHEALTHY" if self.disk_smart_healthy == 0 else "UNKNOWN"),
             "disk_smart_summary": self.disk_smart_summary,
             "power_source": power_source,
             "battery_percent": batt_pct,
@@ -336,7 +389,8 @@ class WatchdogService:
             "swap_used_percent": swap_pct,
             "disk_vault_free_gb": round(disk.free / (1024**3), 1),
             "disk_vault_total_gb": round(disk.total / (1024**3), 1),
-            "disk_smart_healthy": bool(self.disk_smart_healthy),
+            "disk_smart_healthy": True if self.disk_smart_healthy == 1 else (False if self.disk_smart_healthy == 0 else None),
+            "disk_smart_status": "HEALTHY" if self.disk_smart_healthy == 1 else ("UNHEALTHY" if self.disk_smart_healthy == 0 else "UNKNOWN"),
             "disk_smart_summary": self.disk_smart_summary,
             "power_source": power_source,
             "battery_percent": batt_pct,

@@ -264,7 +264,8 @@ export interface WatchdogVitals {
   swap_used_percent: number;
   disk_vault_free_gb: number;
   disk_vault_total_gb: number;
-  disk_smart_healthy: boolean;
+  disk_smart_healthy: boolean | null;
+  disk_smart_status?: 'HEALTHY' | 'UNHEALTHY' | 'UNKNOWN';
   disk_smart_summary: string;
   power_source: 'AC_MAINS' | 'BATTERY_UPS' | 'UNKNOWN';
   battery_percent: number | null;
@@ -583,7 +584,7 @@ export const api = {
       main_pc_mac_configured: boolean;
     }>('/api/lan/devices'),
   scanLanSubnet: () =>
-    apiFetch<{ scanned_at: string; online_count: number; new_unknown_count: number }>('/api/lan/scan', {
+    apiFetch<{ scanned_at: string | null; online_count: number; new_unknown_count: number; scan_failed?: boolean }>('/api/lan/scan', {
       method: 'POST',
     }),
   updateLanDevice: (

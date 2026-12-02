@@ -101,16 +101,22 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.cmd == "dev" and args.dev_cmd == "sync":
-            r = client.get(f"/api/devbridge/context/{args.project}")
-            r.raise_for_status()
             out_dir = Path(args.dir).resolve()
-            for f in r.json().get("files", []):
-                dest = (out_dir / f["relative_path"]).resolve()
-                if not dest.is_relative_to(out_dir):
-                    continue
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_text(f["content"], encoding="utf-8")
-                print(f"Synced {f['relative_path']}")
+            offset = 0
+            while True:
+                r = client.get(f"/api/devbridge/context/{args.project}", params={"offset": offset, "limit": 50})
+                r.raise_for_status()
+                data = r.json()
+                for f in data.get("files", []):
+                    dest = (out_dir / f["relative_path"]).resolve()
+                    if not dest.is_relative_to(out_dir):
+                        continue
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_text(f["content"], encoding="utf-8")
+                    print(f"Synced {f['relative_path']}")
+                if not data.get("has_more") or data.get("next_offset") is None:
+                    break
+                offset = int(data["next_offset"])
             return 0
 
     return 1

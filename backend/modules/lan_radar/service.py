@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 import ipaddress
+import os
 import re
 import socket
 from typing import Any
@@ -113,6 +115,7 @@ class LanRadarService:
         self.last_scan_at: str | None = None
         self._task: asyncio.Task | None = None
         self._stop_event = asyncio.Event()
+        self._scan_lock = asyncio.Lock()
 
     def start(self) -> None:
         if self._task is None or self._task.done():
@@ -138,7 +141,8 @@ class LanRadarService:
                 pass
             await asyncio.sleep(max(15, self.config.lan_radar.scan_interval_seconds))
 
-    async def _read_system_arp(self) -> list[tuple[str, str]]:
+    async def _read_system_arp(self) -> list[tuple[str, str]] | None:
+        proc: asyncio.subprocess.Process | None = None
         try:
             proc = await asyncio.create_subprocess_exec(
                 "arp", "-a",
@@ -146,14 +150,111 @@ class LanRadarService:
                 stderr=asyncio.subprocess.PIPE,
             )
             stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=5.0)
-            if proc.returncode == 0 and stdout:
-                return parse_arp_output(stdout.decode("utf-8", errors="replace"))
+            if proc.returncode != 0:
+                return None
+            return parse_arp_output((stdout or b"").decode("utf-8", errors="replace"))
         except Exception:
-            pass
-        return []
+            return None
+        finally:
+            if proc is not None and proc.returncode is None:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+                await proc.wait()
 
-    async def scan_once(self, injected_entries: list[tuple[str, str]] | None = None) -> dict[str, Any]:
-        entries = injected_entries if injected_entries is not None else await self._read_system_arp()
+    async def _probe_host_reachable(self, ip_str: str) -> bool:
+        for port in (445, 80):
+            try:
+                _, writer = await asyncio.wait_for(asyncio.open_connection(ip_str, port), timeout=0.35)
+                writer.close()
+                try:
+                    await writer.wait_closed()
+                except Exception:
+                    pass
+                return True
+            except ConnectionRefusedError:
+                return True
+            except Exception:
+                pass
+
+        proc: asyncio.subprocess.Process | None = None
+        try:
+            cmd = ["ping", "-n", "1", "-w", "400", ip_str] if os.name == "nt" else ["ping", "-c", "1", "-W", "1", ip_str]
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=1.2)
+            if os.name == "nt":
+                return proc.returncode == 0 and b"ttl=" in (stdout or b"").lower()
+            return proc.returncode == 0
+        except Exception:
+            return False
+        finally:
+            if proc is not None and proc.returncode is None:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+                await proc.wait()
+
+    async def scan_once(
+        self,
+        injected_entries: Sequence[tuple[str, str] | tuple[str, str, bool]] | None = None,
+        verify_reachability: bool | None = None,
+    ) -> dict[str, Any]:
+        async with self._scan_lock:
+            return await self._scan_once_unlocked(
+                injected_entries=injected_entries,
+                verify_reachability=verify_reachability,
+            )
+
+    async def _scan_once_unlocked(
+        self,
+        injected_entries: Sequence[tuple[str, str] | tuple[str, str, bool]] | None = None,
+        verify_reachability: bool | None = None,
+    ) -> dict[str, Any]:
+        normalized_entries: list[tuple[str, str, bool]] = []
+        if injected_entries is None:
+            arp_entries = await self._read_system_arp()
+            if arp_entries is None:
+                async with self.db.connect() as conn:
+                    row = await (
+                        await conn.execute("SELECT COUNT(*) FROM lan_devices WHERE is_currently_online = 1")
+                    ).fetchone()
+                    current_online = int(row[0]) if row else 0
+                return {
+                    "scanned_at": self.last_scan_at,
+                    "online_count": current_online,
+                    "arp_observed_count": 0,
+                    "new_unknown_count": 0,
+                    "scan_failed": True,
+                }
+            should_probe = True if verify_reachability is None else verify_reachability
+            if should_probe and arp_entries:
+                sem = asyncio.Semaphore(16)
+
+                async def _check(mac_raw: str, ip_str: str) -> tuple[str, str, bool]:
+                    async with sem:
+                        return mac_raw, ip_str, await self._probe_host_reachable(ip_str)
+
+                normalized_entries = list(await asyncio.gather(*(_check(m, ip) for m, ip in arp_entries)))
+            else:
+                normalized_entries = [(m, ip, True) for m, ip in arp_entries]
+        else:
+            for item in injected_entries:
+                if len(item) == 3:
+                    normalized_entries.append((item[0], item[1], bool(item[2])))
+                else:
+                    mac_raw, ip_str = item
+                    if verify_reachability is True:
+                        reachable = await self._probe_host_reachable(ip_str)
+                    else:
+                        reachable = True
+                    normalized_entries.append((mac_raw, ip_str, reachable))
+
         now = now_ist_iso()
         self.last_scan_at = now
 
@@ -164,7 +265,7 @@ class LanRadarService:
             except ValueError:
                 main_mac_cfg = ""
 
-        seen_macs: set[str] = set()
+        online_macs: set[str] = set()
         new_unknowns: list[dict[str, Any]] = []
         main_pc_came_online = False
 
@@ -172,38 +273,64 @@ class LanRadarService:
             cur = await conn.execute("SELECT mac_address, is_currently_online, trust_state, custom_label FROM lan_devices")
             existing = {str(r["mac_address"]): dict(r) for r in await cur.fetchall()}
 
-            for mac_raw, ip_str in entries:
+            for mac_raw, ip_str, is_reachable in normalized_entries:
                 mac = normalize_mac(mac_raw)
-                seen_macs.add(mac)
                 vendor = lookup_vendor_oui(mac)
-                if mac not in existing:
-                    trust = "TRUSTED_ADMIN" if (main_mac_cfg and mac == main_mac_cfg) else "UNKNOWN_UNTRUSTED"
-                    await conn.execute(
-                        """
-                        INSERT INTO lan_devices (
-                            mac_address, last_ip, hostname, vendor_oui, custom_label,
-                            trust_state, supports_wol, is_currently_online, first_seen_at, last_seen_at
-                        ) VALUES (?, ?, NULL, ?, NULL, ?, ?, 1, ?, ?)
-                        """,
-                        (mac, ip_str, vendor, trust, 1 if mac == main_mac_cfg else 0, now, now),
-                    )
-                    if trust == "UNKNOWN_UNTRUSTED":
-                        new_unknowns.append({"mac_address": mac, "ip": ip_str, "vendor_oui": vendor})
+                if is_reachable:
+                    online_macs.add(mac)
+                    if mac not in existing:
+                        trust = "TRUSTED_ADMIN" if (main_mac_cfg and mac == main_mac_cfg) else "UNKNOWN_UNTRUSTED"
+                        await conn.execute(
+                            """
+                            INSERT INTO lan_devices (
+                                mac_address, last_ip, hostname, vendor_oui, custom_label,
+                                trust_state, supports_wol, is_currently_online, first_seen_at, last_seen_at
+                            ) VALUES (?, ?, NULL, ?, NULL, ?, ?, 1, ?, ?)
+                            """,
+                            (mac, ip_str, vendor, trust, 1 if mac == main_mac_cfg else 0, now, now),
+                        )
+                        if trust == "UNKNOWN_UNTRUSTED":
+                            new_unknowns.append({"mac_address": mac, "ip": ip_str, "vendor_oui": vendor})
+                        if main_mac_cfg and mac == main_mac_cfg:
+                            main_pc_came_online = True
+                    else:
+                        was_online = int(existing[mac]["is_currently_online"]) == 1
+                        await conn.execute(
+                            """
+                            UPDATE lan_devices
+                            SET last_ip = ?, vendor_oui = COALESCE(vendor_oui, ?), is_currently_online = 1, last_seen_at = ?
+                            WHERE mac_address = ?
+                            """,
+                            (ip_str, vendor, now, mac),
+                        )
+                        if not was_online and main_mac_cfg and mac == main_mac_cfg:
+                            main_pc_came_online = True
                 else:
-                    was_online = int(existing[mac]["is_currently_online"]) == 1
-                    await conn.execute(
-                        """
-                        UPDATE lan_devices
-                        SET last_ip = ?, vendor_oui = COALESCE(vendor_oui, ?), is_currently_online = 1, last_seen_at = ?
-                        WHERE mac_address = ?
-                        """,
-                        (ip_str, vendor, now, mac),
-                    )
-                    if not was_online and main_mac_cfg and mac == main_mac_cfg:
-                        main_pc_came_online = True
+                    if mac not in existing:
+                        trust = "TRUSTED_ADMIN" if (main_mac_cfg and mac == main_mac_cfg) else "UNKNOWN_UNTRUSTED"
+                        await conn.execute(
+                            """
+                            INSERT INTO lan_devices (
+                                mac_address, last_ip, hostname, vendor_oui, custom_label,
+                                trust_state, supports_wol, is_currently_online, first_seen_at, last_seen_at
+                            ) VALUES (?, ?, NULL, ?, NULL, ?, ?, 0, ?, ?)
+                            """,
+                            (mac, ip_str, vendor, trust, 1 if mac == main_mac_cfg else 0, now, now),
+                        )
+                        if trust == "UNKNOWN_UNTRUSTED":
+                            new_unknowns.append({"mac_address": mac, "ip": ip_str, "vendor_oui": vendor})
+                    else:
+                        await conn.execute(
+                            """
+                            UPDATE lan_devices
+                            SET last_ip = ?, vendor_oui = COALESCE(vendor_oui, ?), is_currently_online = 0
+                            WHERE mac_address = ?
+                            """,
+                            (ip_str, vendor, mac),
+                        )
 
             for old_mac, info in existing.items():
-                if old_mac not in seen_macs and int(info["is_currently_online"]) == 1:
+                if old_mac not in online_macs and int(info["is_currently_online"]) == 1:
                     await conn.execute(
                         "UPDATE lan_devices SET is_currently_online = 0 WHERE mac_address = ?",
                         (old_mac,),
@@ -239,8 +366,10 @@ class LanRadarService:
 
         return {
             "scanned_at": now,
-            "online_count": len(seen_macs),
+            "online_count": len(online_macs),
+            "arp_observed_count": len(normalized_entries),
             "new_unknown_count": len(new_unknowns),
+            "scan_failed": False,
         }
 
     async def list_devices(self, role: str) -> list[dict[str, Any]]:
@@ -382,6 +511,10 @@ class LanRadarService:
         host = (parsed.hostname or "").lower()
         if parsed.scheme not in {"http", "https"} or not host:
             raise ValueError("main_pc_sleep_webhook_url must use http or https with a valid hostname.")
+        if parsed.scheme == "http" and (
+            parsed.username is not None or parsed.password is not None or "@" in (parsed.netloc or "")
+        ):
+            raise ValueError("Credentials in main_pc_sleep_webhook_url are forbidden over cleartext HTTP; use HTTPS.")
         allowed_host = host == "localhost" or host.endswith(".ts.net") or host.endswith(".local")
         if not allowed_host:
             try:

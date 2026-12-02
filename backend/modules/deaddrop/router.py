@@ -44,6 +44,8 @@ async def deaddrop_unlock(
         return await request.app.state.deaddrop.unlock(body.passphrase)
     except DeadDropLockoutError as exc:
         raise HTTPException(status_code=429, detail=str(exc)) from exc
+    except DeadDropLockedError as exc:
+        raise HTTPException(status_code=423, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
 

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
 from core.tailscale_auth import Identity, require_admin
@@ -68,11 +68,21 @@ async def devbridge_sync_context(
 async def devbridge_get_context(
     project_scope: str,
     request: Request,
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=1, le=200),
+    file: str | None = Query(default=None, max_length=200),
     _: Identity = Depends(require_admin),
 ) -> dict[str, Any]:
     try:
-        return request.app.state.devbridge.get_context(project_scope)
-    except ValueError as exc:
+        return await request.app.state.devbridge.get_context(
+            project_scope,
+            offset=offset,
+            limit=limit,
+            relative_path=file,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (ValueError, PermissionError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 

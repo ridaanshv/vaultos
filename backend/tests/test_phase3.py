@@ -128,10 +128,11 @@ def test_mod05_watchdog_vitals_power_cut_governor_and_ws_terminal(client: TestCl
 
 def test_mod06_lan_radar_scan_unknown_mac_alert_trust_and_wol(client: TestClient):
     # 1. Inject ARP scan with an unknown MAC and verify WARN event
-    res = asyncio.run(
-        client.app.state.lan_radar.scan_once(
-            injected_entries=[("DC:A6:32:11:22:33", "192.168.1.42")]
-        )
+    assert client.portal is not None
+    client.portal.call(client.app.state.lan_radar.stop)
+    res = client.portal.call(
+        client.app.state.lan_radar.scan_once,
+        [("DC:A6:32:11:22:33", "192.168.1.42")],
     )
     assert res["online_count"] == 1
     assert res["new_unknown_count"] == 1
@@ -369,3 +370,130 @@ def test_phase3_security_hardening(client: TestClient):
         resp = ws.receive_json()
         assert resp["exit_code"] == 1
         assert "4096" in resp["output"]
+
+
+def test_phase3_coderabbit_remediations(client: TestClient, monkeypatch: pytest.MonkeyPatch):
+    # #2 (CWE-319): Reject cleartext HTTP sleep webhook URL carrying credentials
+    orig_hook = client.app.state.config.lan_radar.main_pc_sleep_webhook_url
+    try:
+        client.app.state.config.lan_radar.main_pc_sleep_webhook_url = "http://admin:secret@192.168.1.50/sleep"
+        bad_sleep = client.post("/api/lan/sleep-main-pc")
+        assert bad_sleep.status_code == 400
+    finally:
+        client.app.state.config.lan_radar.main_pc_sleep_webhook_url = orig_hook
+
+    # #6 & #7: LAN Radar preserves state on ARP failure and ignores stale unreachable ARP entries
+    assert client.portal is not None
+    client.portal.call(client.app.state.lan_radar.stop)
+    seeded = client.portal.call(
+        client.app.state.lan_radar.scan_once,
+        [("DC:A6:32:AA:BB:CC", "192.168.1.77", True)],
+    )
+    assert seeded["online_count"] == 1
+    assert seeded["scan_failed"] is False
+    prev_scan_at = client.app.state.lan_radar.last_scan_at
+    prev_dev = next(d for d in client.get("/api/lan/devices").json()["devices"] if d["mac_address"] == "DC:A6:32:AA:BB:CC")
+    prev_seen_at = prev_dev["last_seen_at"]
+
+    async def _arp_fail():
+        return None
+
+    monkeypatch.setattr(client.app.state.lan_radar, "_read_system_arp", _arp_fail)
+    failed_scan = client.post("/api/lan/scan")
+    assert failed_scan.status_code == 200
+    assert failed_scan.json()["scan_failed"] is True
+    assert client.app.state.lan_radar.last_scan_at == prev_scan_at
+    still_online = next(d for d in client.get("/api/lan/devices").json()["devices"] if d["mac_address"] == "DC:A6:32:AA:BB:CC")
+    assert still_online["is_currently_online"] == 1
+
+    stale = client.portal.call(
+        client.app.state.lan_radar.scan_once,
+        [("DC:A6:32:AA:BB:CC", "192.168.1.77", False)],
+    )
+    assert stale["online_count"] == 0
+    after_stale = next(d for d in client.get("/api/lan/devices").json()["devices"] if d["mac_address"] == "DC:A6:32:AA:BB:CC")
+    assert after_stale["is_currently_online"] == 0
+    assert after_stale["last_seen_at"] == prev_seen_at
+
+    # #3: Dead-Drop lock supersedes concurrent unlock
+    assert client.post("/api/deaddrop/unlock", json={"passphrase": "cr-passphrase-2026"}).status_code == 200
+    assert client.post("/api/deaddrop/lock").status_code == 200
+    dd = client.app.state.deaddrop
+    real_derive = dd._derive_kek_sync
+
+    def _derive_with_concurrent_lock(passphrase: str, salt: bytes) -> bytes:
+        dd.lock(reason="concurrent_lock_test")
+        return real_derive(passphrase, salt)
+
+    monkeypatch.setattr(dd, "_derive_kek_sync", _derive_with_concurrent_lock)
+    superseded = client.post("/api/deaddrop/unlock", json={"passphrase": "cr-passphrase-2026"})
+    assert superseded.status_code == 423
+    assert client.get("/api/deaddrop/status").json()["unlocked"] is False
+
+    monkeypatch.setattr(dd, "_derive_kek_sync", real_derive)
+    assert client.post("/api/deaddrop/unlock", json={"passphrase": "cr-passphrase-2026"}).status_code == 200
+    assert client.get("/api/deaddrop/status").json()["unlocked"] is True
+
+    # #5: Watchdog SMART probe returns explicit unknown (-1) when probes fail/unavailable
+    import modules.watchdog.service as wd_mod
+
+    monkeypatch.setattr(wd_mod.shutil, "which", lambda _cmd: None)
+
+    async def _probe_cmd_fail(*_args, **_kwargs):
+        return None, b""
+
+    monkeypatch.setattr(client.app.state.watchdog, "_run_probe_cmd", _probe_cmd_fail)
+    smart_code, smart_msg = client.portal.call(client.app.state.watchdog._probe_smart_health)
+    assert smart_code == -1
+    assert "unknown" in smart_msg.lower()
+
+    # #8, #9, #10: DevBridge preserves .git scope, validates full batch before writing, and paginates/fetches per file
+    sec = client.post(
+        "/api/deaddrop/secrets",
+        json={"project_scope": "release.git", "secret_key_name": "RELEASE_TOKEN", "value": "tok_v1"},
+    )
+    assert sec.status_code == 201
+
+    sync_ok = client.post(
+        "/api/devbridge/sync-context",
+        json={
+            "project_scope": "release.git",
+            "files": [
+                {"relative_path": "A.md", "content": "ORIGINAL_A"},
+                {"relative_path": "B.md", "content": "ORIGINAL_B"},
+            ],
+        },
+    )
+    assert sync_ok.status_code == 201
+    assert sync_ok.json()["project_scope"] == "release.git"
+
+    ws_data = client.get("/api/devbridge/workspaces").json()
+    rel_scope = next(s for s in ws_data["context_scopes"] if s["project_scope"] == "release.git")
+    assert rel_scope["bound_secret_count"] == 1
+
+    dotenv_rel = client.get("/api/devbridge/dotenv/release.git")
+    assert dotenv_rel.status_code == 200
+    assert 'RELEASE_TOKEN="tok_v1"' in dotenv_rel.json()["dotenv"]
+
+    bad_batch = client.post(
+        "/api/devbridge/sync-context",
+        json={
+            "project_scope": "release.git",
+            "files": [
+                {"relative_path": "A.md", "content": "MUTATED_A"},
+                {"relative_path": "../escape.md", "content": "NOPE"},
+            ],
+        },
+    )
+    assert bad_batch.status_code == 400
+    single_a = client.get("/api/devbridge/context/release.git", params={"file": "A.md"})
+    assert single_a.status_code == 200
+    assert single_a.json()["files"][0]["content"] == "ORIGINAL_A"
+
+    page1 = client.get("/api/devbridge/context/release.git", params={"limit": 1, "offset": 0})
+    assert page1.status_code == 200
+    p1 = page1.json()
+    assert p1["count"] == 1
+    assert p1["total_files"] == 2
+    assert p1["has_more"] is True
+    assert p1["next_offset"] == 1
