@@ -1,0 +1,16 @@
+{
+  "name": "VaultOS (TailCore)",
+  "short_name": "VaultOS",
+  "description": "Personal Server OS over Tailscale with 3-tier shared memory.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F4F2EC",
+  "theme_color": "#A83B18",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

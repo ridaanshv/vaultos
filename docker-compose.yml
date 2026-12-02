@@ -1,0 +1,32 @@
+# Optional VaultOS Sidecars (Phase 4 / Tier 3 Hindsight Agentic Memory)
+# Postgres stays strictly on the internal Docker network (no host port published).
+# Hindsight binds exclusively to 127.0.0.1:8888.
+# Start when ready with: docker compose --profile hindsight up -d
+
+services:
+  hindsight-postgres:
+    image: pgvector/pgvector:pg16
+    profiles: ["hindsight"]
+    container_name: vaultos-hindsight-pg
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: hindsight
+      POSTGRES_PASSWORD: ${HINDSIGHT_DB_PASSWORD:-hindsight_local_only}
+      POSTGRES_DB: hindsight
+    volumes:
+      - hindsight_pgdata:/var/lib/postgresql/data
+
+  hindsight:
+    image: ghcr.io/vectorize-io/hindsight:latest
+    profiles: ["hindsight"]
+    container_name: vaultos-hindsight
+    restart: unless-stopped
+    depends_on:
+      - hindsight-postgres
+    environment:
+      DATABASE_URL: postgresql://hindsight:${HINDSIGHT_DB_PASSWORD:-hindsight_local_only}@hindsight-postgres:5432/hindsight
+    ports:
+      - "127.0.0.1:8888:8888"
+
+volumes:
+  hindsight_pgdata:

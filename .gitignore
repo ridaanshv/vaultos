@@ -1,0 +1,28 @@
+# VaultOS runtime data
+vault_data/
+backups/
+*.db
+*.db-wal
+*.db-shm
+*.enc
+*.zip
+**/deaddrop_vault_meta.json
+
+# Environment & secrets
+.env
+.env.local
+
+# Python
+backend/.venv/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+npm-debug.log*
+
+# OS / Editor
+.DS_Store
+Thumbs.db
