@@ -20,6 +20,7 @@ import { useDialogLightDismiss } from '../hooks/useDialogLightDismiss';
 interface ClipDropViewProps {
   isAdmin: boolean;
   onDataMutated: () => void;
+  onOpenInTunnel?: (url: string) => void;
 }
 
 const FILTERS = [
@@ -31,7 +32,7 @@ const FILTERS = [
   { id: 'clipboard', label: 'Clipboard 30d' },
 ];
 
-export const ClipDropView: React.FC<ClipDropViewProps> = ({ isAdmin, onDataMutated }) => {
+export const ClipDropView: React.FC<ClipDropViewProps> = ({ isAdmin, onDataMutated, onOpenInTunnel }) => {
   const [filterType, setFilterType] = useState('all');
   const [clips, setClips] = useState<ClipItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -419,15 +420,26 @@ export const ClipDropView: React.FC<ClipDropViewProps> = ({ isAdmin, onDataMutat
                       </>
                     )}
                     {isAdmin && clip.clip_type === 'URL' && clip.text_content && (
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() =>
-                          void triggerDocForge('LINKROT_ARCHIVE', { url: clip.text_content, clip_id: clip.clip_id }, 'Archive URL')
-                        }
-                      >
-                        Archive URL
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() =>
+                            void triggerDocForge('LINKROT_ARCHIVE', { url: clip.text_content, clip_id: clip.clip_id }, 'Archive URL')
+                          }
+                        >
+                          Archive URL
+                        </button>
+                        {onOpenInTunnel && (
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => onOpenInTunnel(clip.text_content || '')}
+                          >
+                            Open in VaultTunnel
+                          </button>
+                        )}
+                      </>
                     )}
                     <button
                       type="button"

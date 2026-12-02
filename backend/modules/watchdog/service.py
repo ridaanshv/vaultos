@@ -40,12 +40,14 @@ class WatchdogService:
         event_bus: EventBus,
         docforge_worker: Any,
         deaddrop: Any | None = None,
+        hindsight: Any | None = None,
     ) -> None:
         self.config = config
         self.db = db
         self.event_bus = event_bus
         self.docforge_worker = docforge_worker
         self.deaddrop = deaddrop
+        self.hindsight = hindsight
 
         self.simulated_power_source: str | None = None
         self.simulated_battery_percent: float | None = None
@@ -205,6 +207,8 @@ class WatchdogService:
 
         if normalized == "BATTERY_UPS":
             self.docforge_worker.power_on_battery = True
+            if self.hindsight is not None:
+                self.hindsight.power_on_battery = True
             async with self.db.connect() as conn:
                 cur = await conn.execute(
                     "UPDATE docforge_jobs SET status = 'PAUSED_POWER' WHERE status = 'QUEUED' AND priority = 'BATCH_HEAVY'"
@@ -254,6 +258,8 @@ class WatchdogService:
                 )
         else:
             self.docforge_worker.power_on_battery = False
+            if self.hindsight is not None:
+                self.hindsight.power_on_battery = False
             async with self.db.connect() as conn:
                 cur = await conn.execute(
                     "UPDATE docforge_jobs SET status = 'QUEUED' WHERE status = 'PAUSED_POWER'"

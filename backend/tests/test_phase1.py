@@ -277,7 +277,11 @@ def test_event_bus_and_omnibar_slash_commands(client: TestClient):
     assert note_cmd.json()["status"] == "ok"
     assert note_cmd.json()["data"]["folder"] == "01_Clips"
 
-    upcoming = client.post("/api/omnibar/command", json={"command": "/focus 60"})
-    assert upcoming.status_code == 200
-    assert upcoming.json()["status"] == "upcoming"
-    assert upcoming.json()["phase"] == "Phase 4"
+    focus_on = client.post("/api/omnibar/command", json={"command": "/focus 60"})
+    assert focus_on.status_code == 200
+    assert focus_on.json()["status"] == "ok"
+    assert focus_on.json()["data"]["focus_mode"]["active"] is True
+
+    focus_off = client.post("/api/omnibar/command", json={"command": "/focus off"})
+    assert focus_off.status_code == 200
+    assert focus_off.json()["data"]["focus_mode"]["active"] is False

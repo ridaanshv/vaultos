@@ -1,7 +1,9 @@
-# Optional VaultOS Sidecars (Phase 4 / Tier 3 Hindsight Agentic Memory)
-# Postgres stays strictly on the internal Docker network (no host port published).
-# Hindsight binds exclusively to 127.0.0.1:8888.
-# Start when ready with: docker compose --profile hindsight up -d
+# Optional VaultOS Sidecars (Phase 4: Hindsight Tier 3, VaultTunnel Browser, SPINE-04 ntfy)
+# All host ports bind strictly to 127.0.0.1 (never 0.0.0.0).
+# Start individual profiles on demand:
+#   docker compose --profile hindsight up -d
+#   docker compose --profile tunnel up -d
+#   docker compose --profile ntfy up -d
 
 services:
   hindsight-postgres:
@@ -15,6 +17,11 @@ services:
       POSTGRES_DB: hindsight
     volumes:
       - hindsight_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hindsight"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
   hindsight:
     image: ghcr.io/vectorize-io/hindsight:latest
@@ -22,11 +29,42 @@ services:
     container_name: vaultos-hindsight
     restart: unless-stopped
     depends_on:
-      - hindsight-postgres
+      hindsight-postgres:
+        condition: service_healthy
     environment:
       DATABASE_URL: postgresql://hindsight:${HINDSIGHT_DB_PASSWORD:-hindsight_local_only}@hindsight-postgres:5432/hindsight
     ports:
       - "127.0.0.1:8888:8888"
+
+  vaultos-tunnel:
+    image: m1k1o/neko:chromium
+    profiles: ["tunnel"]
+    container_name: vaultos-tunnel
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    shm_size: "1gb"
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=256m
+      - /var/run:rw,noexec,nosuid,size=32m
+    environment:
+      NEKO_SCREEN: 1280x720@30
+      NEKO_PASSWORD: ${VAULTTUNNEL_USER_PASS:-vaultos_local_user}
+      NEKO_PASSWORD_ADMIN: ${VAULTTUNNEL_ADMIN_PASS:-vaultos_local_admin}
+    ports:
+      - "127.0.0.1:8090:8080"
+
+  vaultos-ntfy:
+    image: binwiederhier/ntfy:latest
+    profiles: ["ntfy"]
+    container_name: vaultos-ntfy
+    restart: unless-stopped
+    command: ["serve"]
+    ports:
+      - "127.0.0.1:8095:80"
 
 volumes:
   hindsight_pgdata:

@@ -7,8 +7,10 @@ import {
   ClipboardIcon,
   CloseIcon,
   FileDocIcon,
+  FilterIcon,
   FolderIcon,
   GitBranchIcon,
+  GlobeIcon,
   KeyVaultIcon,
   LayersIcon,
   LinkShareIcon,
@@ -32,6 +34,8 @@ export type NavRoute =
   | 'lan'
   | 'deaddrop'
   | 'devbridge'
+  | 'netlens'
+  | 'tunnel'
   | 'guard'
   | 'events'
   | 'roadmap'
@@ -44,6 +48,7 @@ interface AppShellProps {
   identity: Identity | null;
   funnelStatus: 'OFF' | 'ACTIVE';
   activeShares: number;
+  focusActive?: boolean;
   theme: ResolvedTheme;
   onToggleTheme: () => void;
   onOpenOmnibar: () => void;
@@ -64,6 +69,11 @@ const PHASE3_NAV: Array<{ id: NavRoute; title: string; sub: string; icon: React.
   { id: 'devbridge', title: 'DevBridge & PingHub', sub: 'MOD-09 Git Sync & MOD-10 OTP', icon: <GitBranchIcon size={16} /> },
 ];
 
+const PHASE4_NAV: Array<{ id: NavRoute; title: string; sub: string; icon: React.ReactNode }> = [
+  { id: 'netlens', title: 'NetLens DNS Shield', sub: 'MOD-04 Sinkhole & Focus Mode', icon: <FilterIcon size={16} /> },
+  { id: 'tunnel', title: 'VaultTunnel Browser', sub: 'MOD-08 Isolated Tab & Clipper', icon: <GlobeIcon size={16} /> },
+];
+
 const SPINE_NAV: Array<{ id: NavRoute; title: string; sub: string; icon: React.ReactNode }> = [
   { id: 'overview', title: 'Overview & Memory', sub: 'Obsidian + FTS5 + Hindsight', icon: <FolderIcon size={16} /> },
   { id: 'guard', title: 'Tailscale WhoIs Guard', sub: 'Identity, Roles & Funnel Jail', icon: <ShieldIcon size={16} /> },
@@ -76,6 +86,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   identity,
   funnelStatus,
   activeShares,
+  focusActive = false,
   theme,
   onToggleTheme,
   onOpenOmnibar,
@@ -139,6 +150,11 @@ export const AppShell: React.FC<AppShellProps> = ({
       <div>
         <h2 className="nav-section-label">Resilience &amp; Security (Phase 3)</h2>
         {renderNavList(PHASE3_NAV)}
+      </div>
+
+      <div>
+        <h2 className="nav-section-label">Network &amp; Browser (Phase 4)</h2>
+        {renderNavList(PHASE4_NAV)}
       </div>
 
       <div>
@@ -225,6 +241,16 @@ export const AppShell: React.FC<AppShellProps> = ({
         </button>
 
         <div className="topbar-right">
+          {focusActive && (
+            <button
+              type="button"
+              className="btn btn-sm btn-primary status-chip"
+              onClick={() => handleSelectNav('netlens')}
+              aria-label="NetLens Focus Shield active"
+            >
+              Focus: <strong>ON</strong>
+            </button>
+          )}
           <button
             type="button"
             className={`btn btn-sm status-chip ${activeShares > 0 ? 'btn-primary' : ''}`}

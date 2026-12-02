@@ -1,22 +1,61 @@
 from __future__ import annotations
 
+import asyncio
 import json
+import re
 from typing import Any
 
 import httpx
 from ulid import ULID
 
-from core.config import now_ist_iso
+from core.config import now_ist_iso, today_ist_str
 from core.database import DatabaseManager
+
+_DATE_HINT_RE = re.compile(r"\b(20\d{2}-\d{2}(?:-\d{2})?)\b")
 
 
 class HindsightClient:
-    """Async Tier-3 Hindsight client with SQLite offline queue and graceful FTS5 fallback."""
+    """Async Tier-3 Hindsight client with power-aware background sync and temporal FTS5 fallback."""
 
     def __init__(self, base_url: str, bank_id: str, db: DatabaseManager) -> None:
         self.base_url = base_url.rstrip("/")
         self.bank_id = bank_id
         self.db = db
+        self.power_on_battery: bool = False
+        self._flush_lock = asyncio.Lock()
+        self._worker_task: asyncio.Task | None = None
+        self._stop_event = asyncio.Event()
+
+    def start_worker(self, interval_seconds: int = 45) -> None:
+        if self._worker_task is None or self._worker_task.done():
+            self._stop_event.clear()
+            self._worker_task = asyncio.create_task(
+                self._sync_loop(max(10, interval_seconds)),
+                name="hindsight-sync-worker",
+            )
+
+    async def stop_worker(self) -> None:
+        self._stop_event.set()
+        if self._worker_task and not self._worker_task.done():
+            self._worker_task.cancel()
+            try:
+                await self._worker_task
+            except asyncio.CancelledError:
+                pass
+
+    async def _sync_loop(self, interval_seconds: int) -> None:
+        while not self._stop_event.is_set():
+            try:
+                if not self.power_on_battery and await self.pending_count() > 0:
+                    await self.flush_queue()
+            except asyncio.CancelledError:
+                break
+            except Exception:
+                pass
+            try:
+                await asyncio.wait_for(self._stop_event.wait(), timeout=interval_seconds)
+            except asyncio.TimeoutError:
+                continue
 
     async def health_check(self) -> dict[str, Any]:
         try:
@@ -122,16 +161,55 @@ class HindsightClient:
         except Exception:
             pass
 
-        if fts_hits:
-            titles = ", ".join(hit["title"] for hit in fts_hits[:3])
+        date_prefix: str | None = None
+        if "today" in query.lower():
+            date_prefix = today_ist_str()
+        else:
+            m_date = _DATE_HINT_RE.search(query)
+            if m_date:
+                date_prefix = m_date.group(1)
+
+        filtered_hits = (
+            [h for h in fts_hits if str(h.get("created_at") or "").startswith(date_prefix)]
+            if date_prefix
+            else fts_hits
+        ) or fts_hits
+
+        expense_note = ""
+        if any(k in query.lower() for k in ("spend", "spent", "expense", "receipt", "cost", "inr", "rupee", "order")):
+            try:
+                async with self.db.connect() as conn:
+                    if date_prefix:
+                        row = await (
+                            await conn.execute(
+                                "SELECT COUNT(*) AS cnt, COALESCE(SUM(amount_inr), 0) AS total FROM expenses_ledger WHERE transaction_date LIKE ?",
+                                (f"{date_prefix}%",),
+                            )
+                        ).fetchone()
+                    else:
+                        row = await (
+                            await conn.execute(
+                                "SELECT COUNT(*) AS cnt, COALESCE(SUM(amount_inr), 0) AS total FROM expenses_ledger"
+                            )
+                        ).fetchone()
+                    if row and int(row["cnt"]) > 0:
+                        expense_note = f" Matched {int(row['cnt'])} SnapReceipt expense(s) totaling INR {float(row['total']):,.2f}."
+            except Exception:
+                expense_note = ""
+
+        if filtered_hits:
+            citations = ", ".join(
+                f"{hit['title']} [{hit.get('source_module', 'memory')}]"
+                for hit in filtered_hits[:3]
+            )
             summary = (
                 f"Hindsight container is offline ({self.base_url}). "
-                f"Showing {len(fts_hits)} matching record(s) from SQLite FTS5 and Obsidian: {titles}."
+                f"Showing {len(filtered_hits)} matching record(s) from SQLite FTS5 and Obsidian: {citations}.{expense_note}"
             )
         else:
             summary = (
                 f"Hindsight container is offline ({self.base_url}) and no local SQLite FTS5 "
-                "records matched this query yet."
+                f"records matched this query yet.{expense_note}"
             )
         return {
             "reachable": False,
@@ -169,55 +247,65 @@ class HindsightClient:
             return int(row[0]) if row else 0
 
     async def flush_queue(self) -> dict[str, Any]:
-        health = await self.health_check()
-        pending = await self.pending_count()
-        if not health["reachable"]:
-            return {
-                "hindsight_reachable": False,
-                "attempted": 0,
-                "synced": 0,
-                "remaining": pending,
-                "message": f"Hindsight is not reachable at {self.base_url}. {pending} item(s) remain safely queued in SQLite.",
-            }
+        async with self._flush_lock:
+            pending = await self.pending_count()
+            if self.power_on_battery:
+                return {
+                    "hindsight_reachable": False,
+                    "paused_power": True,
+                    "attempted": 0,
+                    "synced": 0,
+                    "remaining": pending,
+                    "message": f"Hindsight sync paused while running on BATTERY_UPS ({pending} item(s) queued).",
+                }
+            health = await self.health_check()
+            if not health["reachable"]:
+                return {
+                    "hindsight_reachable": False,
+                    "attempted": 0,
+                    "synced": 0,
+                    "remaining": pending,
+                    "message": f"Hindsight is not reachable at {self.base_url}. {pending} item(s) remain safely queued in SQLite.",
+                }
 
-        attempted = 0
-        synced = 0
-        async with self.db.connect() as conn:
-            cur = await conn.execute(
-                "SELECT queue_id, bank_id, content_text, metadata_json FROM hindsight_sync_queue WHERE status = 'PENDING' ORDER BY created_at ASC"
-            )
-            rows = await cur.fetchall()
-            async with httpx.AsyncClient(timeout=3.0) as client:
-                for row in rows:
-                    attempted += 1
-                    try:
-                        metadata = json.loads(row["metadata_json"])
-                    except Exception:
-                        metadata = {}
-                    try:
-                        resp = await client.post(
-                            f"{self.base_url}/v1/default/banks/{row['bank_id']}/memories",
-                            json={
-                                "bank_id": row["bank_id"],
-                                "content": row["content_text"],
-                                "metadata": metadata,
-                            },
-                        )
-                        if 200 <= resp.status_code < 300:
-                            await conn.execute(
-                                "UPDATE hindsight_sync_queue SET status = 'SYNCED', synced_at = ? WHERE queue_id = ?",
-                                (now_ist_iso(), row["queue_id"]),
+            attempted = 0
+            synced = 0
+            async with self.db.connect() as conn:
+                cur = await conn.execute(
+                    "SELECT queue_id, bank_id, content_text, metadata_json FROM hindsight_sync_queue WHERE status = 'PENDING' ORDER BY created_at ASC"
+                )
+                rows = await cur.fetchall()
+                async with httpx.AsyncClient(timeout=3.0) as client:
+                    for row in rows:
+                        attempted += 1
+                        try:
+                            metadata = json.loads(row["metadata_json"])
+                        except Exception:
+                            metadata = {}
+                        try:
+                            resp = await client.post(
+                                f"{self.base_url}/v1/default/banks/{row['bank_id']}/memories",
+                                json={
+                                    "bank_id": row["bank_id"],
+                                    "content": row["content_text"],
+                                    "metadata": metadata,
+                                },
                             )
-                            synced += 1
-                    except Exception:
-                        break
-            await conn.commit()
+                            if 200 <= resp.status_code < 300:
+                                await conn.execute(
+                                    "UPDATE hindsight_sync_queue SET status = 'SYNCED', synced_at = ? WHERE queue_id = ?",
+                                    (now_ist_iso(), row["queue_id"]),
+                                )
+                                synced += 1
+                        except Exception:
+                            break
+                await conn.commit()
 
-        remaining = await self.pending_count()
-        return {
-            "hindsight_reachable": True,
-            "attempted": attempted,
-            "synced": synced,
-            "remaining": remaining,
-            "message": f"Synced {synced} of {attempted} queued memory item(s) to Hindsight.",
-        }
+            remaining = await self.pending_count()
+            return {
+                "hindsight_reachable": True,
+                "attempted": attempted,
+                "synced": synced,
+                "remaining": remaining,
+                "message": f"Synced {synced} of {attempted} queued memory item(s) to Hindsight.",
+            }

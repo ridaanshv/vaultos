@@ -1,0 +1,14 @@
+# VaultOS NetLens (MOD-04) Focus-Mode Network Shield Domains
+# Temporarily sinkholed across all Tailnet devices while Focus Mode is active.
+instagram.com
+youtube.com
+youtu.be
+reddit.com
+redd.it
+x.com
+twitter.com
+tiktok.com
+twitch.tv
+netflix.com
+discord.com
+9gag.com

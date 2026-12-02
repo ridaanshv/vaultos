@@ -12,10 +12,12 @@ import { EventBusView } from './views/EventBusView';
 import { HomeVaultView } from './views/HomeVaultView';
 import { LanRadarView } from './views/LanRadarView';
 import { PrivacyView, TermsView } from './views/LegalViews';
+import { NetLensView } from './views/NetLensView';
 import { OverviewMemoryView } from './views/OverviewMemoryView';
 import { RoadmapView } from './views/RoadmapView';
 import { TailscaleGuardView } from './views/TailscaleGuardView';
 import { VaultGateView } from './views/VaultGateView';
+import { VaultTunnelView } from './views/VaultTunnelView';
 import { WatchdogView } from './views/WatchdogView';
 
 function routeFromPathname(pathname: string): NavRoute {
@@ -36,6 +38,10 @@ function routeFromPathname(pathname: string): NavRoute {
       return 'deaddrop';
     case '/devbridge':
       return 'devbridge';
+    case '/netlens':
+      return 'netlens';
+    case '/tunnel':
+      return 'tunnel';
     case '/guard':
       return 'guard';
     case '/events':
@@ -62,6 +68,7 @@ export const App: React.FC = () => {
   const [statusError, setStatusError] = useState<string | null>(null);
   const [omnibarOpen, setOmnibarOpen] = useState(false);
   const [selectedNotePath, setSelectedNotePath] = useState<string | null>(null);
+  const [pendingTunnelUrl, setPendingTunnelUrl] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
 
   const loadStatus = useCallback(async () => {
@@ -115,6 +122,14 @@ export const App: React.FC = () => {
     setRefreshTick((t) => t + 1);
   }, []);
 
+  const handleOpenInTunnel = useCallback(
+    (url: string) => {
+      setPendingTunnelUrl(url);
+      navigate('tunnel');
+    },
+    [navigate]
+  );
+
   const isAdmin = status?.identity.role === 'ADMIN';
 
   return (
@@ -124,6 +139,7 @@ export const App: React.FC = () => {
       identity={status?.identity ?? null}
       funnelStatus={status?.funnel.status ?? 'OFF'}
       activeShares={status?.funnel.active_shares ?? 0}
+      focusActive={status?.netlens?.focus_active ?? false}
       theme={theme}
       onToggleTheme={toggleTheme}
       onOpenOmnibar={() => setOmnibarOpen(true)}
@@ -149,7 +165,11 @@ export const App: React.FC = () => {
       )}
 
       {route === 'clipdrop' && (
-        <ClipDropView isAdmin={isAdmin} onDataMutated={triggerGlobalRefresh} />
+        <ClipDropView
+          isAdmin={isAdmin}
+          onDataMutated={triggerGlobalRefresh}
+          onOpenInTunnel={handleOpenInTunnel}
+        />
       )}
 
       {route === 'docforge' && (
@@ -174,6 +194,19 @@ export const App: React.FC = () => {
 
       {route === 'devbridge' && (
         <DevBridgeView isAdmin={isAdmin} onDataMutated={triggerGlobalRefresh} />
+      )}
+
+      {route === 'netlens' && (
+        <NetLensView isAdmin={isAdmin} onDataMutated={triggerGlobalRefresh} />
+      )}
+
+      {route === 'tunnel' && (
+        <VaultTunnelView
+          isAdmin={isAdmin}
+          initialUrl={pendingTunnelUrl}
+          onConsumeInitialUrl={() => setPendingTunnelUrl(null)}
+          onDataMutated={triggerGlobalRefresh}
+        />
       )}
 
       {route === 'guard' && <TailscaleGuardView identity={status?.identity ?? null} />}

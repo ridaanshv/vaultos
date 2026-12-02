@@ -11,11 +11,6 @@ from core.tailscale_auth import Identity, require_tailnet
 
 router = APIRouter(prefix="/api/omnibar", tags=["omnibar"])
 
-UPCOMING_COMMANDS: dict[str, tuple[str, str]] = {
-    "/focus": ("Phase 4", "NetLens (MOD-04) Focus-Mode DNS shield arrives in Phase 4."),
-    "/tunnel": ("Phase 4", "VaultTunnel (MOD-08) sandboxed remote browser arrives in Phase 4."),
-}
-
 _TTL_PRESET_MINUTES: dict[str, int] = {
     "15m": 15,
     "1h": 60,
@@ -134,20 +129,25 @@ async def omnibar_command(
         vaultgate = request.app.state.vaultgate
         watchdog = request.app.state.watchdog
         deaddrop = request.app.state.deaddrop
+        netlens = request.app.state.netlens
+        vault_tunnel = request.app.state.vault_tunnel
         wal = await db.get_wal_stats()
         hs_health = await hindsight.health_check()
         pending = await hindsight.pending_count()
         active_shares = await vaultgate.active_share_count()
+        focus_st = netlens.focus_status()
         funnel_label = f"ACTIVE ({active_shares})" if active_shares > 0 else "OFF"
         dd_label = "UNLOCKED" if deaddrop.is_unlocked() else "LOCKED"
+        focus_label = f"ON ({focus_st['remaining_seconds']}s)" if focus_st["active"] else "OFF"
         return {
             "status": "ok",
             "command": raw,
-            "title": "VaultOS Phase 3 Status",
+            "title": "VaultOS v1.0.0 Status (All 11 Modules Live)",
             "message": (
                 f"SQLite {wal['journal_mode']} ({wal['fts5_indexed_docs']} FTS5 docs) | "
                 f"Power: {watchdog.current_power_source} | Funnel: {funnel_label} | "
-                f"Dead-Drop: {dd_label} | Hindsight: {hs_health['status']} ({pending} queued)."
+                f"Focus Shield: {focus_label} | Dead-Drop: {dd_label} | "
+                f"Tunnel Sessions: {len(vault_tunnel.list_sessions())} | Hindsight: {hs_health['status']} ({pending} queued)."
             ),
             "data": {
                 "sqlite": wal,
@@ -157,6 +157,8 @@ async def omnibar_command(
                 "active_shares": active_shares,
                 "power_source": watchdog.current_power_source,
                 "deaddrop_unlocked": deaddrop.is_unlocked(),
+                "focus_mode": focus_st,
+                "tunnel_sessions": len(vault_tunnel.list_sessions()),
             },
         }
 
@@ -447,19 +449,106 @@ async def omnibar_command(
             "data": {"route": "/deaddrop", "unlocked": True, "matches": matches[:12]},
         }
 
-    if cmd in UPCOMING_COMMANDS:
-        phase, description = UPCOMING_COMMANDS[cmd]
+    if cmd == "/focus":
+        if identity.role != "ADMIN":
+            raise HTTPException(status_code=403, detail="ADMIN role required to toggle NetLens Focus Shield.")
+        netlens = request.app.state.netlens
+        if args.lower() in {"off", "stop", "0", "disable"}:
+            st = await netlens.set_focus_mode(enabled=False, duration_minutes=0)
+            return {
+                "status": "ok",
+                "command": raw,
+                "title": "NetLens Focus Shield Disabled",
+                "message": "Distraction domain sinkholing has been lifted across your Tailnet.",
+                "data": {"focus_mode": st},
+            }
+        try:
+            mins = int(args) if args else 60
+        except ValueError:
+            return {
+                "status": "error",
+                "command": raw,
+                "title": "Usage: /focus <minutes | off>",
+                "message": "Provide a duration in minutes (1 to 720) or 'off', e.g. /focus 60.",
+            }
+        st = await netlens.set_focus_mode(enabled=True, duration_minutes=mins)
         return {
-            "status": "upcoming",
+            "status": "ok",
             "command": raw,
-            "phase": phase,
-            "title": f"{cmd} ({phase})",
-            "message": description,
+            "title": "NetLens Focus-Mode Network Shield Active",
+            "message": f"Focus Shield enabled for {max(1, min(mins, 720))} minute(s). Distraction domains will be sinkholed.",
+            "data": {"focus_mode": st},
         }
+
+    if cmd == "/dns":
+        if identity.role != "ADMIN":
+            raise HTTPException(status_code=403, detail="ADMIN role required to test NetLens DNS policy.")
+        if not args:
+            return {
+                "status": "error",
+                "command": raw,
+                "title": "Usage: /dns <domain>",
+                "message": "Example: /dns doubleclick.net or /dns vault.tail",
+            }
+        netlens = request.app.state.netlens
+        try:
+            res = await netlens.resolve_and_record(
+                domain=args.split()[0],
+                qtype="A",
+                client_ip=identity.tailscale_ip,
+                client_hostname=identity.hostname,
+            )
+            res.pop("wire_response", None)
+            return {
+                "status": "ok",
+                "command": raw,
+                "title": f"NetLens Policy: {res['action']}",
+                "message": f"{res['domain']} -> {res['action']} (IP: {res['resolved_ip'] or 'upstream'}, rule: {res['matched_rule']}).",
+                "data": res,
+            }
+        except ValueError as exc:
+            return {
+                "status": "error",
+                "command": raw,
+                "title": "Invalid Domain",
+                "message": str(exc),
+            }
+
+    if cmd == "/tunnel":
+        if identity.role != "ADMIN":
+            raise HTTPException(status_code=403, detail="ADMIN role required to launch VaultTunnel.")
+        if not args:
+            return {
+                "status": "error",
+                "command": raw,
+                "title": "Usage: /tunnel <https://url>",
+                "message": "Provide a public http(s) URL to open inside an isolated VaultTunnel session.",
+            }
+        vault_tunnel = request.app.state.vault_tunnel
+        try:
+            session = await vault_tunnel.launch_url(
+                url=args.split()[0],
+                client_ip=identity.tailscale_ip,
+                client_hostname=identity.hostname,
+            )
+            return {
+                "status": "ok",
+                "command": raw,
+                "title": "VaultTunnel Session Launched",
+                "message": f"Opened '{session['title']}' in isolated session {session['session_id']}. Visit /tunnel to inspect or clip.",
+                "data": {"route": "/tunnel", "session_id": session["session_id"], "url": session["url"]},
+            }
+        except (PermissionError, ValueError) as exc:
+            return {
+                "status": "error",
+                "command": raw,
+                "title": "VaultTunnel Navigation Blocked",
+                "message": str(exc),
+            }
 
     return {
         "status": "unknown",
         "command": raw,
         "title": f"Unknown command: {cmd}",
-        "message": "Available commands: /status, /whoami, /note, /sync, /clip, /share, /funnel off, /ocr, /pdf, /wake, /sleep, /secret.",
+        "message": "Available commands: /status, /whoami, /note, /sync, /clip, /share, /funnel off, /ocr, /pdf, /wake, /sleep, /secret, /focus, /dns, /tunnel.",
     }

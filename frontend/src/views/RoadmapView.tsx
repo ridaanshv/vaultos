@@ -15,8 +15,8 @@ const ROADMAP_MODULES = [
   { id: 'MOD-07', name: 'Dead-Drop Secret Vault', phase: 'LIVE (Phase 3)', live: true, table: 'deaddrop_secrets', scope: 'Argon2id + AES-256-GCM encrypted store isolated from Obsidian, FTS5, Hindsight, and Funnel + vlt CLI.' },
   { id: 'MOD-09', name: 'DevBridge Workspace Sync', phase: 'LIVE (Phase 3)', live: true, table: 'system_events', scope: 'Two-PC bare Git mirror, Antigravity context sync, and Dead-Drop .env injection.' },
   { id: 'MOD-10', name: 'PingHub OTP Relay', phase: 'LIVE (Phase 3)', live: true, table: 'RAM-only (60s TTL)', scope: 'Ephemeral in-memory Android OTP parser and desktop SSE toast broadcaster.' },
-  { id: 'MOD-04', name: 'NetLens DNS Sinkhole', phase: 'Phase 4', live: false, table: 'netlens_queries', scope: 'Tailnet DNS nameserver (:53), blocklist sinkholing, analytics, and Focus-Mode shield.' },
-  { id: 'MOD-08', name: 'VaultTunnel Browser', phase: 'Phase 4', live: false, table: 'Ephemeral container', scope: 'Sandboxed headless browser tab routed through NetLens with one-click Obsidian clipper.' },
+  { id: 'MOD-04', name: 'NetLens DNS Sinkhole', phase: 'LIVE (Phase 4)', live: true, table: 'netlens_queries', scope: 'Tailnet DNS sinkhole, DoH resolver, per-device query analytics, and Focus-Mode shield.' },
+  { id: 'MOD-08', name: 'VaultTunnel Browser', phase: 'LIVE (Phase 4)', live: true, table: 'Ephemeral RAM / Docker', scope: 'Sandboxed remote browser routed through NetLens with 1-click Obsidian clipper and safe Home Vault downloads.' },
 ];
 
 export const RoadmapView: React.FC<RoadmapViewProps> = ({ status }) => {
@@ -26,9 +26,9 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({ status }) => {
     <>
       <div className="page-header">
         <div>
-          <h1 className="page-title">VaultOS Module Roadmap (Phases 2 to 4)</h1>
+          <h1 className="page-title">VaultOS Module Registry (All 11 Modules Live)</h1>
           <p className="page-subtitle">
-            9 of 11 VaultOS modules are now live across Phases 2 and 3. Only Phase 4 (NetLens DNS Sinkhole and VaultTunnel Browser) remains.
+            All 11 VaultOS modules, all 5 System Spine services, and all 3 Shared Memory tiers are live in v1.0.0.
           </p>
         </div>
       </div>
@@ -36,7 +36,7 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({ status }) => {
       <section className="panel">
         <div className="panel-head">
           <h2 className="panel-title">Provisioned Modules &amp; Schema Readiness</h2>
-          <span className="panel-meta">9 Live (Phases 2-3) | 2 Upcoming (Phase 4)</span>
+          <span className="panel-meta">11 of 11 Modules Live (v1.0.0)</span>
         </div>
         <div className="table-wrap">
           <table className="data-table">

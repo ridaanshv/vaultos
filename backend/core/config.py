@@ -103,6 +103,25 @@ class BackupConfig(BaseModel):
     main_pc_sync_path: str = ""
 
 
+class NetLensConfig(BaseModel):
+    enable_udp_listener: bool = False
+    bind_host: str = "127.0.0.1"
+    bind_port: int = 5353
+    doh_url: str = "https://cloudflare-dns.com/dns-query"
+    upstream_dns_ip: str = "1.1.1.1"
+    local_rewrite_ip: str = "127.0.0.1"
+    enable_upstream_network: bool = True
+    blocklists_dir: str = "config/blocklists"
+
+
+class VaultTunnelConfig(BaseModel):
+    container_url: str = ""
+    session_ttl_seconds: int = 1800
+    max_sessions: int = 8
+    max_page_bytes: int = 2_097_152
+    max_download_bytes: int = 26_214_400
+
+
 class VaultOSConfig(BaseModel):
     repo_root: Path
     server: ServerConfig = Field(default_factory=ServerConfig)
@@ -114,6 +133,8 @@ class VaultOSConfig(BaseModel):
     deaddrop: DeadDropConfig = Field(default_factory=DeadDropConfig)
     notifier: NotifierConfig = Field(default_factory=NotifierConfig)
     backup: BackupConfig = Field(default_factory=BackupConfig)
+    netlens: NetLensConfig = Field(default_factory=NetLensConfig)
+    vault_tunnel: VaultTunnelConfig = Field(default_factory=VaultTunnelConfig)
 
     @property
     def data_dir_path(self) -> Path:
@@ -133,6 +154,17 @@ class VaultOSConfig(BaseModel):
     @property
     def home_vault_path(self) -> Path:
         return self.data_dir_path / "storage" / "HomeVault"
+
+    @property
+    def downloads_vault_path(self) -> Path:
+        return self.home_vault_path / "Downloads"
+
+    @property
+    def blocklists_path(self) -> Path:
+        raw = Path(self.netlens.blocklists_dir)
+        if raw.is_absolute():
+            return raw
+        return (self.repo_root / raw).resolve()
 
     @property
     def magic_root_path(self) -> Path:
@@ -194,6 +226,7 @@ class VaultOSConfig(BaseModel):
 
         self.home_vault_path.mkdir(parents=True, exist_ok=True)
         (self.home_vault_path / "Shared").mkdir(parents=True, exist_ok=True)
+        self.downloads_vault_path.mkdir(parents=True, exist_ok=True)
 
         self.magic_root_path.mkdir(parents=True, exist_ok=True)
         for sub in MAGIC_SUBFOLDERS:

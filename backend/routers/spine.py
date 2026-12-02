@@ -66,9 +66,14 @@ async def spine_status(
         "database_path": wal_stats["database_path"] if is_admin else "[REDACTED_ADMIN_ONLY]",
     }
 
+    netlens = getattr(request.app.state, "netlens", None)
+    vault_tunnel = getattr(request.app.state, "vault_tunnel", None)
+    focus_st = netlens.focus_status() if netlens is not None else {"active": False, "remaining_seconds": 0, "expires_at": None}
+    tunnel_sessions = len(vault_tunnel.list_sessions()) if vault_tunnel is not None else 0
+
     return {
         "timestamp": now_ist_iso(),
-        "phase": "Phase 3: Resilience, Security & Dev Sync",
+        "phase": "Phase 4: Complete 11-Module Personal Server OS (v1.0.0)",
         "identity": identity.model_dump(),
         "host": {
             "os": detect_os_label(),
@@ -86,11 +91,19 @@ async def spine_status(
         "hindsight": {
             **hindsight_health,
             "pending_queue": pending_queue,
+            "paused_power": bool(getattr(hindsight, "power_on_battery", False)),
         },
         "funnel": {
             "status": "ACTIVE" if active_funnel_shares > 0 else "OFF",
             "active_shares": active_funnel_shares,
             "jailed_prefix": cfg.server.funnel_path_prefix,
+        },
+        "netlens": {
+            "focus_active": focus_st["active"],
+            "focus_remaining_seconds": focus_st["remaining_seconds"],
+        },
+        "vault_tunnel": {
+            "active_sessions": tunnel_sessions,
         },
         "pipelines_registered": len(BUILTIN_PIPELINES),
     }

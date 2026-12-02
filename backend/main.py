@@ -29,8 +29,12 @@ from modules.home_vault.router import router as home_vault_router
 from modules.home_vault.service import HomeVaultService
 from modules.lan_radar.router import router as lan_radar_router
 from modules.lan_radar.service import LanRadarService
+from modules.netlens.router import router as netlens_router
+from modules.netlens.service import NetLensService
 from modules.pinghub.router import router as pinghub_router
 from modules.pinghub.service import PingHubService
+from modules.vault_tunnel.router import router as vault_tunnel_router
+from modules.vault_tunnel.service import VaultTunnelService
 from modules.vaultgate.router import router as vaultgate_router
 from modules.vaultgate.service import VaultGateService
 from modules.watchdog.router import router as watchdog_router
@@ -57,10 +61,12 @@ def create_app(config: VaultOSConfig | None = None) -> FastAPI:
     clipdrop = ClipDropService(cfg, db, event_bus, vaultgate)
 
     deaddrop = DeadDropService(cfg, db, event_bus)
-    watchdog = WatchdogService(cfg, db, event_bus, docforge_worker, deaddrop=deaddrop)
+    watchdog = WatchdogService(cfg, db, event_bus, docforge_worker, deaddrop=deaddrop, hindsight=hindsight)
     lan_radar = LanRadarService(cfg, db, event_bus, backup_daemon=backup_daemon)
     pinghub = PingHubService(ttl_seconds=60)
     devbridge = DevBridgeService(cfg, memory_router, event_bus, deaddrop)
+    netlens = NetLensService(cfg, db, event_bus)
+    vault_tunnel = VaultTunnelService(cfg, db, memory_router, event_bus, netlens)
 
     async def _on_system_event(event: SystemEvent) -> None:
         if event.source_module == "clipdrop" and event.event_type == "CLIP_CREATED":
@@ -97,13 +103,15 @@ def create_app(config: VaultOSConfig | None = None) -> FastAPI:
         if not today_path.exists():
             await memory_router.append_daily_digest(
                 heading="Spine Boot Log",
-                line="VaultOS Phase 3 initialized (Watchdog, LAN Radar, Dead-Drop, PingHub, DevBridge + Phase 1-2 Core).",
+                line="VaultOS v1.0.0 initialized (All 11 modules live: NetLens, VaultTunnel, Hindsight + Phases 1-3).",
                 source_module="spine_lifecycle",
                 tailscale_device="vaultos-server",
                 retain_in_hindsight=True,
             )
 
         await memory_router.reindex_obsidian_vault()
+        await netlens.initialize()
+        hindsight.start_worker()
         docforge_worker.start()
         magic_watcher.start()
         vaultgate.start_sweeper()
@@ -116,7 +124,7 @@ def create_app(config: VaultOSConfig | None = None) -> FastAPI:
                 event_type="SPINE_BOOTED",
                 severity="INFO",
                 payload={
-                    "message": "VaultOS Phase 3 server started (MOD-01, 02, 03, 05, 06, 07, 09, 10, 11 active).",
+                    "message": "VaultOS v1.0.0 server started (All 11 modules MOD-01 through MOD-11 active).",
                     "vault_path": str(cfg.obsidian_vault_path),
                 },
             )
@@ -124,6 +132,8 @@ def create_app(config: VaultOSConfig | None = None) -> FastAPI:
         try:
             yield
         finally:
+            await hindsight.stop_worker()
+            await netlens.stop()
             await docforge_worker.stop()
             await magic_watcher.stop()
             await vaultgate.stop_sweeper()
@@ -133,8 +143,8 @@ def create_app(config: VaultOSConfig | None = None) -> FastAPI:
 
     app = FastAPI(
         title="VaultOS (TailCore)",
-        version="0.3.0",
-        description="Personal Server OS Modular Monolith (Phase 3: Resilience, LAN Radar, Secrets & Dev Sync)",
+        version="1.0.0",
+        description="Personal Server OS Modular Monolith (All 11 Modules Live)",
         lifespan=lifespan,
     )
 
@@ -156,6 +166,8 @@ def create_app(config: VaultOSConfig | None = None) -> FastAPI:
     app.state.lan_radar = lan_radar
     app.state.pinghub = pinghub
     app.state.devbridge = devbridge
+    app.state.netlens = netlens
+    app.state.vault_tunnel = vault_tunnel
 
     app.add_middleware(TailscaleWhoIsMiddleware, config=cfg, db=db, resolver=whois_resolver)
 
@@ -172,6 +184,8 @@ def create_app(config: VaultOSConfig | None = None) -> FastAPI:
     app.include_router(deaddrop_router)
     app.include_router(pinghub_router)
     app.include_router(devbridge_router)
+    app.include_router(netlens_router)
+    app.include_router(vault_tunnel_router)
     app.include_router(public_airlock.router)
 
     dist_dir = cfg.frontend_dist_path

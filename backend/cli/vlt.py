@@ -45,6 +45,12 @@ def main(argv: list[str] | None = None) -> int:
     p_sync.add_argument("--project", required=True, help="Project scope name")
     p_sync.add_argument("--dir", default=".", help="Destination directory")
 
+    p_focus = sub.add_parser("focus", help="Toggle NetLens Focus-Mode DNS Shield")
+    p_focus.add_argument("duration", help="Duration in minutes (e.g. 60) or 'off'")
+
+    p_dns = sub.add_parser("dns", help="Test NetLens DNS policy for a domain")
+    p_dns.add_argument("domain", help="Hostname to evaluate (e.g. doubleclick.net)")
+
     args = parser.parse_args(argv)
     base = _base_url(args.url)
 
@@ -117,6 +123,21 @@ def main(argv: list[str] | None = None) -> int:
                 if not data.get("has_more") or data.get("next_offset") is None:
                     break
                 offset = int(data["next_offset"])
+            return 0
+
+        if args.cmd == "focus":
+            if str(args.duration).lower() in {"off", "stop", "0"}:
+                r = client.post("/api/netlens/focus", json={"enabled": False, "duration_minutes": 1})
+            else:
+                r = client.post("/api/netlens/focus", json={"enabled": True, "duration_minutes": int(args.duration)})
+            r.raise_for_status()
+            print(json.dumps(r.json(), indent=2))
+            return 0
+
+        if args.cmd == "dns":
+            r = client.post("/api/netlens/resolve-test", json={"domain": args.domain, "query_type": "A"})
+            r.raise_for_status()
+            print(json.dumps(r.json(), indent=2))
             return 0
 
     return 1

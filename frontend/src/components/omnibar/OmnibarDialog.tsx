@@ -24,7 +24,9 @@ const SLASH_PRESETS = [
   { cmd: '/wake main', desc: 'Send Wake-on-LAN Magic Packet to Main PC', phase: 'Phase 3', live: true },
   { cmd: '/sleep main', desc: 'Trigger remote suspend on Main PC', phase: 'Phase 3', live: true },
   { cmd: '/secret', desc: 'Check Dead-Drop Argon2id vault status and matching keys', phase: 'Phase 3', live: true },
-  { cmd: '/focus 60', desc: 'Enable NetLens Focus-Mode DNS shield', phase: 'Phase 4', live: false },
+  { cmd: '/focus 60', desc: 'Enable NetLens Focus-Mode DNS shield for 60 minutes', phase: 'Phase 4', live: true },
+  { cmd: '/dns doubleclick.net', desc: 'Test NetLens DNS policy and DoH resolver', phase: 'Phase 4', live: true },
+  { cmd: '/tunnel https://example.com', desc: 'Open a public URL inside an isolated VaultTunnel tab', phase: 'Phase 4', live: true },
 ];
 
 export const OmnibarDialog: React.FC<OmnibarDialogProps> = ({
@@ -127,7 +129,9 @@ export const OmnibarDialog: React.FC<OmnibarDialogProps> = ({
           cmd.startsWith('/clip') ||
           cmd.startsWith('/share') ||
           cmd.startsWith('/funnel') ||
-          cmd.startsWith('/ocr'))
+          cmd.startsWith('/ocr') ||
+          cmd.startsWith('/focus') ||
+          cmd.startsWith('/tunnel'))
       ) {
         onDataMutated();
       }

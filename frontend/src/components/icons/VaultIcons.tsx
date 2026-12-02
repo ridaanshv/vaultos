@@ -210,3 +210,17 @@ export const BellIcon: React.FC<IconProps> = ({ size = 16 }) => (
     <path d="M8.5 17 H11.5" />
   </svg>
 );
+
+export const GlobeIcon: React.FC<IconProps> = ({ size = 16 }) => (
+  <svg {...baseProps(size)}>
+    <circle cx="10" cy="10" r="7" />
+    <path d="M3 10 H17" />
+    <path d="M10 3 C12.5 5.8 12.5 14.2 10 17 C7.5 14.2 7.5 5.8 10 3 Z" />
+  </svg>
+);
+
+export const FilterIcon: React.FC<IconProps> = ({ size = 16 }) => (
+  <svg {...baseProps(size)}>
+    <path d="M3 4.5 H17 L12 10.5 V16 L8 14.5 V10.5 Z" />
+  </svg>
+);

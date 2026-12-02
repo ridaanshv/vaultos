@@ -42,6 +42,13 @@ export interface SpineStatus {
     active_shares: number;
     jailed_prefix: string;
   };
+  netlens?: {
+    focus_active: boolean;
+    focus_remaining_seconds: number;
+  };
+  vault_tunnel?: {
+    active_sessions: number;
+  };
   pipelines_registered: number;
 }
 
@@ -342,6 +349,83 @@ export interface DevBridgeWorkspacesResponse {
   repos: DevBridgeRepo[];
   context_scopes: Array<{ project_scope: string; file_count: number; bound_secret_count: number }>;
   deaddrop_unlocked: boolean;
+}
+
+// Phase 4: MOD-04 NetLens
+export interface NetLensFocusState {
+  active: boolean;
+  remaining_seconds: number;
+  expires_at: string | null;
+}
+
+export interface NetLensStats {
+  total_queries: number;
+  blocked_queries: number;
+  block_percent: number;
+  avg_upstream_latency_ms: number | null;
+  isp_wan_ping_ms: number | null;
+  focus_mode: NetLensFocusState;
+  blocklists: {
+    tracker_domains: number;
+    focus_domains: number;
+    custom_allow: number;
+    custom_block_always: number;
+    custom_block_focus: number;
+    custom_rewrites: number;
+  };
+  udp_listener: {
+    active: boolean;
+    host: string | null;
+    port: number | null;
+    status: string;
+  };
+  top_blocked_domains: Array<{ domain: string; hits: number }>;
+  per_device: Array<{ device: string; total_queries: number; blocked_queries: number }>;
+  recent_queries: Array<{
+    id: number;
+    timestamp: string;
+    client_tailscale_ip: string;
+    client_hostname: string | null;
+    domain: string;
+    query_type: string;
+    action: 'ALLOWED' | 'BLOCKED_LIST' | 'BLOCKED_FOCUS' | 'LOCAL_REWRITE';
+    upstream_latency_ms: number | null;
+  }>;
+  privacy_redacted: boolean;
+}
+
+export interface NetLensRule {
+  rule_id: string;
+  domain_pattern: string;
+  rule_type: 'ALLOW' | 'BLOCK_ALWAYS' | 'BLOCK_FOCUS_MODE' | 'REWRITE_IP';
+  target_ip: string | null;
+  is_enabled: number;
+  created_at: string;
+}
+
+// Phase 4: MOD-08 VaultTunnel
+export interface VaultTunnelSessionSummary {
+  session_id: string;
+  url: string;
+  title: string;
+  status_code: number;
+  content_bytes: number;
+  link_count: number;
+  created_at: string;
+  expires_in_seconds: number;
+}
+
+export interface VaultTunnelSessionDetail extends VaultTunnelSessionSummary {
+  sanitized_html: string;
+  markdown_preview: string;
+  links: Array<{ text: string; url: string }>;
+}
+
+export interface VaultTunnelRuntime {
+  mode: 'docker_sidecar' | 'builtin_zero_js_airlock';
+  container_configured: boolean;
+  container_reachable: boolean;
+  container_url: string | null;
 }
 
 async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
@@ -689,4 +773,71 @@ export const api = {
     apiFetch<{ project_scope: string; count: number; dotenv: string }>(
       `/api/devbridge/dotenv/${encodeURIComponent(projectScope)}`
     ),
+
+  // MOD-04 NetLens
+  getNetLensStats: () => apiFetch<NetLensStats>('/api/netlens/stats'),
+  setNetLensFocus: (enabled: boolean, durationMinutes = 60) =>
+    apiFetch<{ focus_mode: NetLensFocusState }>('/api/netlens/focus', {
+      method: 'POST',
+      body: JSON.stringify({ enabled, duration_minutes: durationMinutes }),
+    }),
+  listNetLensRules: () => apiFetch<{ rules: NetLensRule[]; count: number }>('/api/netlens/rules'),
+  createNetLensRule: (payload: {
+    domain_pattern: string;
+    rule_type: NetLensRule['rule_type'];
+    target_ip?: string | null;
+  }) =>
+    apiFetch<{ rule: NetLensRule }>('/api/netlens/rules', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteNetLensRule: (ruleId: string) =>
+    apiFetch<{ deleted: boolean; rule_id: string }>(`/api/netlens/rules/${encodeURIComponent(ruleId)}`, {
+      method: 'DELETE',
+    }),
+  testNetLensResolve: (domain: string, queryType: 'A' | 'AAAA' | 'CNAME' | 'TXT' | 'HTTPS' = 'A') =>
+    apiFetch<{
+      domain: string;
+      query_type: string;
+      action: string;
+      resolved_ip: string | null;
+      matched_rule: string;
+      upstream_latency_ms: number | null;
+    }>('/api/netlens/resolve-test', {
+      method: 'POST',
+      body: JSON.stringify({ domain, query_type: queryType }),
+    }),
+
+  // MOD-08 VaultTunnel
+  listTunnelSessions: () =>
+    apiFetch<{ sessions: VaultTunnelSessionSummary[]; count: number; runtime: VaultTunnelRuntime }>(
+      '/api/tunnel/sessions'
+    ),
+  getTunnelSession: (sessionId: string) =>
+    apiFetch<{ session: VaultTunnelSessionDetail }>(`/api/tunnel/sessions/${encodeURIComponent(sessionId)}`),
+  launchTunnelUrl: (url: string) =>
+    apiFetch<{ session: VaultTunnelSessionDetail }>('/api/tunnel/launch', {
+      method: 'POST',
+      body: JSON.stringify({ url }),
+    }),
+  clipTunnelSession: (sessionId?: string) =>
+    apiFetch<{ session_id: string; obsidian_note_path: string; html_snapshot_path: string }>(
+      '/api/tunnel/clip-current',
+      {
+        method: 'POST',
+        body: JSON.stringify(sessionId ? { session_id: sessionId } : {}),
+      }
+    ),
+  downloadTunnelToVault: (url: string) =>
+    apiFetch<{ file: { file_id: string; relative_path: string; filename: string; size_bytes: number } }>(
+      '/api/tunnel/download-to-vault',
+      {
+        method: 'POST',
+        body: JSON.stringify({ url }),
+      }
+    ),
+  closeTunnelSession: (sessionId: string) =>
+    apiFetch<{ closed: boolean; session_id: string }>(`/api/tunnel/sessions/${encodeURIComponent(sessionId)}`, {
+      method: 'DELETE',
+    }),
 };
