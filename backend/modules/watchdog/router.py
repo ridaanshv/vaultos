@@ -7,9 +7,11 @@ from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
 from core.tailscale_auth import Identity, authenticate_websocket_admin, require_admin, require_tailnet
+from modules.watchdog.service import DEVICE_TELEMETRY_TTL_SECONDS
 
 router = APIRouter(prefix="/api/watchdog", tags=["watchdog"])
 
@@ -23,13 +25,90 @@ class PowerModeRequest(BaseModel):
     battery_percent: float | None = Field(default=None, ge=0.0, le=100.0)
 
 
+class DeviceProcessItem(BaseModel):
+    pid: int = Field(ge=0)
+    name: str = Field(min_length=1, max_length=64)
+    cpu_percent: float = Field(default=0.0, ge=0.0, le=10000.0)
+    memory_percent: float = Field(default=0.0, ge=0.0, le=100.0)
+
+
+class DeviceTelemetryPayload(BaseModel):
+    device_name: str | None = Field(default=None, max_length=80)
+    os: str | None = Field(default=None, max_length=80)
+    cpu_percent: float = Field(ge=0.0, le=100.0)
+    cpu_per_core: list[float] = Field(default_factory=list, max_length=128)
+    cpu_temp_celsius: float | None = Field(default=None, ge=-50.0, le=150.0)
+    ram_used_percent: float = Field(ge=0.0, le=100.0)
+    ram_total_gb: float = Field(default=0.0, ge=0.0, le=16384.0)
+    swap_used_percent: float = Field(default=0.0, ge=0.0, le=100.0)
+    disk_vault_free_gb: float = Field(default=0.0, ge=0.0)
+    disk_vault_total_gb: float = Field(default=0.0, ge=0.0)
+    disk_label: str | None = Field(default=None, max_length=48)
+    disk_smart_healthy: bool | None = None
+    disk_smart_status: Literal["HEALTHY", "UNHEALTHY", "UNKNOWN"] | None = None
+    disk_smart_summary: str | None = Field(default=None, max_length=120)
+    power_source: Literal["AC_MAINS", "BATTERY_UPS", "UNKNOWN"] = "AC_MAINS"
+    battery_percent: float | None = Field(default=None, ge=0.0, le=100.0)
+    lan_gateway_ping_ms: float | None = Field(default=None, ge=0.0, le=60000.0)
+    isp_wan_ping_ms: float | None = Field(default=None, ge=0.0, le=60000.0)
+    top_processes: list[DeviceProcessItem] = Field(default_factory=list, max_length=12)
+
+
 @router.get("/vitals")
 async def get_watchdog_vitals(
+    request: Request,
+    scope: Literal["auto", "device", "server"] = Query(default="auto"),
+    identity: Identity = Depends(require_tailnet),
+) -> dict[str, Any]:
+    svc = request.app.state.watchdog
+    resolver = request.app.state.whois_resolver
+    self_node = await resolver.get_local_self_node()
+    return await svc.collect_vitals_for_identity(
+        identity,
+        self_node=self_node,
+        include_admin_details=(identity.role == "ADMIN"),
+        scope=scope,
+    )
+
+
+@router.post("/device-telemetry")
+async def ingest_watchdog_device_telemetry(
+    body: DeviceTelemetryPayload,
     request: Request,
     identity: Identity = Depends(require_tailnet),
 ) -> dict[str, Any]:
     svc = request.app.state.watchdog
-    return await svc.collect_vitals(include_admin_details=(identity.role == "ADMIN"))
+    svc.ingest_device_telemetry(identity, body.model_dump())
+    return {
+        "accepted": True,
+        "node_id": identity.node_id,
+        "hostname": identity.hostname,
+        "ttl_seconds": DEVICE_TELEMETRY_TTL_SECONDS,
+    }
+
+
+@router.get("/agent-script", response_class=PlainTextResponse)
+async def download_watchdog_agent_script(
+    request: Request,
+    _: Identity = Depends(require_tailnet),
+) -> PlainTextResponse:
+    cfg = request.app.state.config
+    script_path = Path(cfg.repo_root) / "backend" / "scripts" / "device_telemetry_agent.ps1"
+    if not script_path.exists():
+        raise HTTPException(status_code=404, detail="Client telemetry agent script not found.")
+    raw = script_path.read_text(encoding="utf-8")
+    host_hdr = request.headers.get("host", "").strip()
+    fwd_proto = request.headers.get("x-forwarded-proto", "").strip().lower()
+    if host_hdr:
+        scheme = "https" if (fwd_proto == "https" or ".ts.net" in host_hdr.lower()) else request.url.scheme
+        base_url = f"{scheme}://{host_hdr}"
+    else:
+        base_url = str(request.base_url).rstrip("/")
+    rendered = raw.replace("https://your-vaultos-host.ts.net:8480", base_url)
+    return PlainTextResponse(
+        content=rendered,
+        headers={"Content-Disposition": 'attachment; filename="device_telemetry_agent.ps1"'},
+    )
 
 
 @router.get("/history")

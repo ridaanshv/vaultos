@@ -8,6 +8,11 @@ storage:
   data_dir: "./vault_data"
   database_filename: "vaultos.db"
   obsidian_subpath: "storage/ObsidianVault"
+  home_vault_roots:
+    Shared: "./vault_data/storage/Shared"
+  home_vault_server_url: "https://your-host.ts.net"
+  clipdrop_live_dir: ""
+  clipdrop_server_url: "http://127.0.0.1:3220"
 
 tailscale:
   # Leave empty to automatically treat the local Tailscale self-node as ADMIN.
@@ -72,3 +77,9 @@ vault_tunnel:
   max_sessions: 8
   max_page_bytes: 2097152
   max_download_bytes: 26214400
+
+home_vault_admin:
+  enabled: true
+  host: "127.0.0.1"
+  port: 8481
+  mount_dir: ""

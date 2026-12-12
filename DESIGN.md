@@ -1,50 +1,20 @@
-# VaultOS Design Direction (Option 3: Architectural Light + Dark Toggle)
+# VaultOS Design Direction
 
-Reading this as: Personal Server OS Control Deck for a Windows 11 Tailnet owner, in an Architectural Editorial Light + Dark style, dial ENERGY 2 / RHYTHM 2 / MOTION 1.
+## Identity & Purpose
+VaultOS is a private Personal Server OS and shared household Tailnet portal running on a home Windows 11 server. It serves two real roles in one web application:
+- **ADMIN (Owner):** Full control plane across live Home Vault mounts, live ClipDrop, DocForge, VaultGate, Watchdog, LAN Radar, Dead-Drop, DevBridge, NetLens, and VaultTunnel.
+- **MEMBER (Household):** Focused shared workspace exposing only Shared Files, shared ClipDrop drops, and Network Shield status without dead or restricted controls.
 
-Dial: ENERGY 2 / RHYTHM 2 / MOTION 1
+## Liveliness Dials
+`Dial: ENERGY 2 / RHYTHM 2 / MOTION 1`
+- **ENERGY 2 (Balanced):** Crisp editorial authority with terracotta primary actions, never loud or neon.
+- **RHYTHM 2 (Consistent with intentional breaks):** Asymmetric topbar + sticky left rail + varied content panels (KPI grids, inline forms, tables, and dialogs tailored to each module's task).
+- **MOTION 1 (Hover and focus transitions only):** 120ms hover/border transitions and native dialog entry, zero parallax or looping pulses.
 
-## Identity & Character
-- **Product:** VaultOS (`TailCore`), a personal server OS running on a Windows 11 home server over Tailscale.
-- **Visual Voice:** Calm, tactile architectural instrument. Warm stone paper in light mode paired with a calibrated charcoal twin in dark mode, grounded by a single deep terracotta accent.
-- **Brand Mark:** Minimal `'VO'` architectural monogram inside a 4px framed square (`frontend/public/favicon.svg`), paired with `Newsreader` serif wordmark.
-
-## Verified WCAG AA Color Tokens
-All pairs verified via `antislop-human/contrast-check.py`:
-
-### Light Mode
-- Canvas: `#F4F2EC`
-- Surface (Elevated Panel): `#FFFFFF`
-- Surface Raised: `#ECE9E0`
-- Border Hairline: `#D5D0C5`
-- Border Strong: `#9C9689`
-- Primary Ink: `#18191B` (15.71:1 on `#F4F2EC`)
-- Muted Ink: `#52555A` (7.48:1 on `#FFFFFF`)
-- Terracotta Accent: `#A83B18` (5.68:1 on `#F4F2EC`, 6.36:1 with `#FFFFFF` button ink)
-- Status OK: `#1F6E43` (6.1:1 on `#FFFFFF`)
-- Status Warn: `#9A4D00` (5.8:1 on `#FFFFFF`)
-
-### Dark Mode
-- Canvas: `#121315`
-- Surface (Elevated Panel): `#1C1E21`
-- Surface Raised: `#25282D`
-- Border Hairline: `#2E3238`
-- Border Strong: `#525862`
-- Primary Ink: `#EFECE6` (15.77:1 on `#121315`)
-- Muted Ink: `#A3A7AE` (6.92:1 on `#1C1E21`)
-- Terracotta Accent: `#E0724A` (5.91:1 on `#121315`, 5.91:1 with `#121315` button ink)
-- Status OK: `#59C48A` (8.5:1 on `#1C1E21`)
-- Status Warn: `#E5A93C` (9.0:1 on `#1C1E21`)
-
-## Typography & R-31 Reasons
-- **Display Headings (`Newsreader`):** Editorial serif distinguishes VaultOS from generic dark-tech dashboards and pairs naturally with the Obsidian Markdown knowledge layer.
-- **Body & UI Controls (`Work Sans`):** Geometric humanist sans-serif chosen for high legibility at small control sizes and balanced weight across light and dark modes.
-- **System Telemetry & Paths (`DM Mono`):** Crisp fixed-width readability for Tailscale IPs, file paths, SQLite WAL states, and slash commands.
-
-## Structural & Component Decisions (R-31)
-- **Layout:** Persistent left Spine navigation rail on desktop (`>= 900px`) collapsing into a labeled `Menu` button + native `<dialog>` drawer on tablet/mobile (`< 900px`). Avoids default bento-grid mosaic and keeps every Phase 1 control directly reachable.
-- **Geometry:** Strict `4px` radius on panels, buttons, and inputs; `3px` on compact metadata tags. Zero pill-shaped buttons (`rounded-full` forbidden).
-- **Icons:** Custom 1.5px-stroke geometric SVGs in `VaultIcons.tsx` instead of generic Lucide defaults, sized to match Work Sans stroke weight.
-- **Motion (`MOTION 1`):** Crisp hover, active, and focus-visible transitions only. Zero endless pulsing dots, zero decorative bounce or scroll-jacking.
-- **Theme Mechanics:** `<meta name="color-scheme" content="light dark">` + synchronous inline FOUC-prevention script + CSS `light-dark()` tokens + cross-tab `storage` sync.
-- **Honesty:** Every count, device row, event, and host metric comes from live SQLite / `psutil` / filesystem state. Upcoming Phase 2 to 4 modules are clearly labeled as upcoming rather than stubbed with fake numbers.
+## Visual Decisions & One-Line Reasons (R-31)
+- **Palette:** Warm alabaster (`#F4F2EC` / `#FFFFFF` / `#ECE9E0`) in Light mode and deep charcoal (`#121315` / `#1C1E21` / `#25282D`) in Dark mode keep long server-management sessions glare-free while preserving WCAG AA contrast (`6.1:1` to `15.8:1` verified via `contrast-check.py`).
+- **Single Deliberate Accent:** Terracotta (`#A83B18` light / `#E0724A` dark) marks only the primary action, active navigation state, and critical status tags so attention lands on the deciding control.
+- **Typography:** `Newsreader` serif for page headings distinguishes product titles from dense telemetry; `Work Sans` handles readable UI prose; `DM Mono` renders paths, IPs, checksums, and DNS records at fixed alignment.
+- **Shape & Borders:** 4px squared control radius (`--radius-control`) and 1px hairline borders create an architectural workstation feel without pill-button or heavy-shadow slop.
+- **Spacing & Responsive Reflow:** Three-state responsive layout (desktop sidebar + multi-column KPI grid, tablet collapsed drawer + 2-column grid, mobile single-column stack with `>= 44px` tap targets and zero horizontal overflow).
+- **Icons:** Custom geometric inline SVG glyphs (`VaultIcons.tsx`) communicate each module's concrete function with zero emoji or stock illustrations.

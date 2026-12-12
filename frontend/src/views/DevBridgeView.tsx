@@ -23,13 +23,13 @@ export const DevBridgeView: React.FC<DevBridgeViewProps> = ({ isAdmin, onDataMut
   const [notice, setNotice] = useState<string | null>(null);
 
   const [repoName, setRepoName] = useState('');
-  const [ctxScope, setCtxScope] = useState('vaultos');
-  const [ctxPath, setCtxPath] = useState('NOTES.md');
+  const [ctxScope, setCtxScope] = useState('');
+  const [ctxPath, setCtxPath] = useState('');
   const [ctxContent, setCtxContent] = useState('');
   const [dotenvText, setDotenvText] = useState<string | null>(null);
 
-  const [testSender, setTestSender] = useState('HDFC Bank');
-  const [testText, setTestText] = useState('Your verification OTP is 849201. Valid for 5 minutes.');
+  const [testSender, setTestSender] = useState('');
+  const [testText, setTestText] = useState('');
 
   const loadAll = useCallback(async () => {
     if (!isAdmin) {
@@ -126,7 +126,7 @@ export const DevBridgeView: React.FC<DevBridgeViewProps> = ({ isAdmin, onDataMut
   if (!isAdmin) {
     return (
       <section className="panel">
-        <h1 className="page-title">DevBridge &amp; PingHub (MOD-09 / MOD-10)</h1>
+        <h1 className="page-title">DevBridge &amp; PingHub</h1>
         <div className="state-box state-error" style={{ marginTop: 12 }}>
           ADMIN role is required to manage DevBridge bare Git mirrors, Antigravity context sync, and PingHub OTP relay.
         </div>
@@ -138,7 +138,7 @@ export const DevBridgeView: React.FC<DevBridgeViewProps> = ({ isAdmin, onDataMut
     <>
       <div className="page-header">
         <div>
-          <h1 className="page-title">DevBridge &amp; PingHub (MOD-09 / MOD-10)</h1>
+          <h1 className="page-title">DevBridge &amp; PingHub</h1>
           <p className="page-subtitle">
             Two-PC bare Git mirrors, Antigravity context synchronization, Dead-Drop .env binding, and 60-second RAM-only Android OTP relay.
           </p>
@@ -294,12 +294,14 @@ export const DevBridgeView: React.FC<DevBridgeViewProps> = ({ isAdmin, onDataMut
                   className="input"
                   style={{ maxWidth: 200 }}
                   aria-label="Test OTP sender"
+                  placeholder="Sender name"
                   value={testSender}
                   onChange={(e) => setTestSender(e.target.value)}
                 />
                 <input
                   className="input"
                   aria-label="Test Android notification text"
+                  placeholder="Paste notification text containing an OTP..."
                   value={testText}
                   onChange={(e) => setTestText(e.target.value)}
                   required

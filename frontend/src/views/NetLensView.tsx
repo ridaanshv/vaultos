@@ -19,7 +19,7 @@ export const NetLensView: React.FC<NetLensViewProps> = ({ isAdmin, onDataMutated
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const [testDomain, setTestDomain] = useState('doubleclick.net');
+  const [testDomain, setTestDomain] = useState('');
   const [testResult, setTestResult] = useState<string | null>(null);
 
   const [ruleDomain, setRuleDomain] = useState('');
@@ -154,7 +154,7 @@ export const NetLensView: React.FC<NetLensViewProps> = ({ isAdmin, onDataMutated
     <>
       <div className="page-header">
         <div>
-          <h1 className="page-title">NetLens DNS Sinkhole (MOD-04)</h1>
+          <h1 className="page-title">NetLens DNS Shield</h1>
           <p className="page-subtitle">
             Tailnet-wide tracker sinkhole, DNS-over-HTTPS resolver, per-device query analytics, and 1-tap Focus-Mode Network Shield.
           </p>

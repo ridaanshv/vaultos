@@ -21,7 +21,7 @@ export const DeadDropView: React.FC<DeadDropViewProps> = ({ isAdmin, onDataMutat
   const [notice, setNotice] = useState<string | null>(null);
 
   const [passphrase, setPassphrase] = useState('');
-  const [scope, setScope] = useState('vaultos');
+  const [scope, setScope] = useState('');
   const [keyName, setKeyName] = useState('');
   const [secretType, setSecretType] = useState<DeadDropSecretMeta['secret_type']>('KEY_VALUE');
   const [secretValue, setSecretValue] = useState('');
@@ -236,7 +236,7 @@ export const DeadDropView: React.FC<DeadDropViewProps> = ({ isAdmin, onDataMutat
   if (!isAdmin) {
     return (
       <section className="panel">
-        <h1 className="page-title">Dead-Drop Secret Vault (MOD-07)</h1>
+        <h1 className="page-title">Dead-Drop Secret Vault</h1>
         <div className="state-box state-error" style={{ marginTop: 12 }}>
           ADMIN Tailnet identity is required to access Dead-Drop. This module is strictly isolated from MEMBER devices, Obsidian, Hindsight, and VaultGate Funnel.
         </div>
@@ -248,7 +248,7 @@ export const DeadDropView: React.FC<DeadDropViewProps> = ({ isAdmin, onDataMutat
     <>
       <div className="page-header">
         <div>
-          <h1 className="page-title">Dead-Drop Secret Vault (MOD-07)</h1>
+          <h1 className="page-title">Dead-Drop Secret Vault</h1>
           <p className="page-subtitle">
             Argon2id + AES-256-GCM zero-knowledge vault for API keys, .env bundles, and SSH keys. Isolated from Obsidian, FTS5, Hindsight, and Funnel.
           </p>

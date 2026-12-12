@@ -31,8 +31,8 @@
 0.0.0.0 branch.io
 0.0.0.0 amplitude.com
 0.0.0.0 fullstory.com
-0.0.0.0 sentry.io
-0.0.0.0 bugsnag.com
+0.0.0.0 ingest.sentry.io
+0.0.0.0 sessions.bugsnag.com
 0.0.0.0 rubiconproject.com
 0.0.0.0 pubmatic.com
 0.0.0.0 openx.net
@@ -42,5 +42,5 @@
 0.0.0.0 quantserve.com
 0.0.0.0 moatads.com
 0.0.0.0 chartbeat.com
-0.0.0.0 newrelic.com
+0.0.0.0 bam.nr-data.net
 0.0.0.0 nr-data.net

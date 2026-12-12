@@ -392,28 +392,35 @@ class NetLensService:
             except Exception:
                 upstream_latency_ms = None
 
-        host_label = client_hostname or await self._lookup_client_hostname(client_ip) or client_ip
+        host_label = client_hostname or client_ip
         ts = now_ist_iso()
-        async with self.db.connect() as conn:
-            await conn.execute(
-                """
-                INSERT INTO netlens_queries (
-                    timestamp, client_tailscale_ip, client_hostname, domain,
-                    query_type, action, upstream_latency_ms
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                (ts, client_ip, host_label, clean_domain, qtype_upper, action, upstream_latency_ms),
-            )
-            self._insert_counter += 1
-            if self._insert_counter % 250 == 0:
+        try:
+            if not client_hostname:
+                looked_up = await self._lookup_client_hostname(client_ip)
+                if looked_up:
+                    host_label = looked_up
+            async with self.db.connect() as conn:
                 await conn.execute(
                     """
-                    DELETE FROM netlens_queries
-                    WHERE id NOT IN (SELECT id FROM netlens_queries ORDER BY id DESC LIMIT ?)
+                    INSERT INTO netlens_queries (
+                        timestamp, client_tailscale_ip, client_hostname, domain,
+                        query_type, action, upstream_latency_ms
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (_MAX_QUERY_ROWS,),
+                    (ts, client_ip, host_label, clean_domain, qtype_upper, action, upstream_latency_ms),
                 )
-            await conn.commit()
+                self._insert_counter += 1
+                if self._insert_counter % 250 == 0:
+                    await conn.execute(
+                        """
+                        DELETE FROM netlens_queries
+                        WHERE id NOT IN (SELECT id FROM netlens_queries ORDER BY id DESC LIMIT ?)
+                        """,
+                        (_MAX_QUERY_ROWS,),
+                    )
+                await conn.commit()
+        except Exception:
+            pass
 
         return {
             "timestamp": ts,

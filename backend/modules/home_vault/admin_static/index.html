@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Home Vault — Private Localhost Share Admin</title>
+  <link rel="stylesheet" href="/admin.css">
+</head>
+<body>
+  <div id="adminSetupScreen" class="auth-screen is-hidden">
+    <div class="auth-card">
+      <h1 class="title">Home Vault Share Admin — First-Time Setup</h1>
+      <p class="subtitle">Bound strictly to <code>127.0.0.1</code>. Create a dedicated Admin password (min 12 chars) for managing shared folders locally.</p>
+      <form id="adminSetupForm" novalidate>
+        <div class="field-group">
+          <label for="setupPassword" class="field-label">New Admin Password (12+ chars)</label>
+          <input type="password" id="setupPassword" class="text-input" minlength="12" autocomplete="new-password" required>
+        </div>
+        <div class="field-group">
+          <label for="setupPasswordConfirm" class="field-label">Confirm Password</label>
+          <input type="password" id="setupPasswordConfirm" class="text-input" minlength="12" autocomplete="new-password" required>
+        </div>
+        <div id="setupError" class="form-error is-hidden" role="alert"></div>
+        <button type="submit" id="setupSubmitBtn" class="btn btn-primary btn-full">Initialize Local Admin</button>
+      </form>
+    </div>
+  </div>
+
+  <div id="adminLoginScreen" class="auth-screen is-hidden">
+    <div class="auth-card">
+      <h1 class="title">Home Vault Admin</h1>
+      <p class="subtitle">Private Server-Only Shared Folder Manager (127.0.0.1)</p>
+      <form id="adminLoginForm" novalidate>
+        <div class="field-group">
+          <label for="adminLoginPassword" class="field-label">Admin Password</label>
+          <input type="password" id="adminLoginPassword" class="text-input" autocomplete="current-password" required>
+        </div>
+        <div id="adminLoginError" class="form-error is-hidden" role="alert"></div>
+        <button type="submit" id="adminLoginBtn" class="btn btn-primary btn-full">Sign in to Local Admin</button>
+      </form>
+    </div>
+  </div>
+
+  <div id="adminAppScreen" class="app-shell is-hidden">
+    <header class="top-bar">
+      <div class="top-title">Home Vault — Private Localhost Share Manager (127.0.0.1)</div>
+      <div class="top-actions">
+        <a id="backToVaultLink" href="http://127.0.0.1:8480/vault" class="btn btn-secondary">Open VaultOS Home Vault</a>
+        <button type="button" id="adminLogoutBtn" class="btn btn-secondary">Sign out</button>
+      </div>
+    </header>
+
+    <main class="main-content">
+      <section class="section">
+        <h1 class="section-title">Manage Shared Folders (In-Place)</h1>
+        <p class="section-subtitle">
+          This listener accepts 127.0.0.1 connections only and rejects Tailscale or proxied headers. Adding or stopping a share never copies, moves, or deletes files on disk.
+        </p>
+        <div id="adminStatusBanner" class="alert-box is-hidden" role="status"></div>
+      </section>
+
+      <section class="section">
+        <h2 class="section-title">Currently Shared Folders</h2>
+        <div id="sharesListContainer" class="drives-grid"></div>
+      </section>
+
+      <section class="section card">
+        <h2 class="section-title">Add a Shared Folder</h2>
+        <p class="section-subtitle">Browse local drives and subfolders below (files are never listed), or enter an absolute folder path.</p>
+
+        <div class="browser-header">
+          <span id="browserCurrentPath" class="field-hint">Showing available local drives</span>
+          <div class="btn-row">
+            <button type="button" id="browseDrivesBtn" class="btn btn-secondary btn-sm">Drives</button>
+            <button type="button" id="browseUpBtn" class="btn btn-secondary btn-sm" disabled>Up One Level</button>
+          </div>
+        </div>
+        <div id="browserList" class="browser-list" role="listbox" aria-label="Folder Browser"></div>
+
+        <form id="addShareForm" novalidate>
+          <div class="field-group">
+            <label for="sharePathInput" class="field-label">Folder Path on Server PC</label>
+            <div class="input-row">
+              <input type="text" id="sharePathInput" class="text-input" placeholder="e.g. D:\FamilyPhotos" required>
+              <button type="button" id="browsePathBtn" class="btn btn-secondary">Browse</button>
+            </div>
+          </div>
+          <div class="field-group">
+            <label for="shareNameInput" class="field-label">Display Name (letters, numbers, spaces, - and _, max 40 chars)</label>
+            <input type="text" id="shareNameInput" class="text-input" maxlength="40" placeholder="e.g. Family Photos" required>
+          </div>
+          <div class="field-group">
+            <label for="addStepUpPassword" class="field-label">Confirm Admin Password (Required)</label>
+            <input type="password" id="addStepUpPassword" class="text-input" autocomplete="current-password" required>
+          </div>
+          <div id="addShareError" class="form-error is-hidden" role="alert"></div>
+          <button type="submit" id="addShareSubmitBtn" class="btn btn-primary">Share Folder In-Place</button>
+        </form>
+      </section>
+    </main>
+  </div>
+
+  <div id="removeModal" class="modal-backdrop is-hidden" role="dialog" aria-modal="true" aria-labelledby="removeModalTitle">
+    <div class="modal-card">
+      <h2 id="removeModalTitle" class="section-title">Stop Sharing Folder</h2>
+      <p id="removeModalDesc" class="section-subtitle"></p>
+      <form id="removeShareForm" novalidate>
+        <div class="field-group">
+          <label for="removeStepUpPassword" class="field-label">Confirm Admin Password</label>
+          <input type="password" id="removeStepUpPassword" class="text-input" autocomplete="current-password" required>
+        </div>
+        <div id="removeShareError" class="form-error is-hidden" role="alert"></div>
+        <div class="modal-actions">
+          <button type="button" id="cancelRemoveBtn" class="btn btn-secondary">Cancel</button>
+          <button type="submit" id="confirmRemoveBtn" class="btn btn-danger">Stop Sharing (Keep Files)</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="/admin.js"></script>
+</body>
+</html>

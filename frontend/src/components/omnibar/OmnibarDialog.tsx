@@ -7,30 +7,32 @@ type PaletteMode = 'fast' | 'hindsight' | 'command';
 
 interface OmnibarDialogProps {
   open: boolean;
+  isAdmin?: boolean;
   onClose: () => void;
   onSelectNote: (relativePath: string) => void;
   onDataMutated: () => void;
 }
 
 const SLASH_PRESETS = [
-  { cmd: '/status', desc: 'Show live SQLite WAL, Funnel, and Hindsight status', phase: 'Phase 1', live: true },
-  { cmd: '/whoami', desc: 'Inspect resolved Tailscale WhoIs identity and role', phase: 'Phase 1', live: true },
-  { cmd: '/note 06_Projects_DevBridge Quick Note | Captured from Omnibar', desc: 'Create a YAML-frontmatter Obsidian note and index it', phase: 'Phase 1', live: true },
-  { cmd: '/sync', desc: 'Flush pending Hindsight memory queue (ADMIN)', phase: 'Phase 1', live: true },
-  { cmd: '/clip Quick snippet from Omnibar', desc: 'Drop text or URL into ClipDrop and FTS5 index', phase: 'Phase 2', live: true },
-  { cmd: '/share last-clip 15m', desc: 'Create an ephemeral VaultGate Funnel link for the latest clip', phase: 'Phase 2', live: true },
-  { cmd: '/funnel off', desc: 'Emergency Kill-Switch: revoke all active VaultGate shares', phase: 'Phase 2', live: true },
-  { cmd: '/ocr Shared/receipt.png', desc: 'Queue local WinRT/PDF OCR extraction in DocForge', phase: 'Phase 2', live: true },
-  { cmd: '/wake main', desc: 'Send Wake-on-LAN Magic Packet to Main PC', phase: 'Phase 3', live: true },
-  { cmd: '/sleep main', desc: 'Trigger remote suspend on Main PC', phase: 'Phase 3', live: true },
-  { cmd: '/secret', desc: 'Check Dead-Drop Argon2id vault status and matching keys', phase: 'Phase 3', live: true },
-  { cmd: '/focus 60', desc: 'Enable NetLens Focus-Mode DNS shield for 60 minutes', phase: 'Phase 4', live: true },
-  { cmd: '/dns doubleclick.net', desc: 'Test NetLens DNS policy and DoH resolver', phase: 'Phase 4', live: true },
-  { cmd: '/tunnel https://example.com', desc: 'Open a public URL inside an isolated VaultTunnel tab', phase: 'Phase 4', live: true },
+  { cmd: '/status', desc: 'Show live SQLite WAL, Funnel, and Hindsight status', category: 'System', memberAllowed: true },
+  { cmd: '/whoami', desc: 'Inspect resolved Tailscale WhoIs identity and role', category: 'System', memberAllowed: true },
+  { cmd: '/clip Quick snippet from Omnibar', desc: 'Drop text or URL into ClipDrop and FTS5 index', category: 'Files', memberAllowed: true },
+  { cmd: '/note 06_Projects_DevBridge Quick Note | Captured from Omnibar', desc: 'Create a YAML-frontmatter Obsidian note and index it', category: 'Memory', memberAllowed: false },
+  { cmd: '/sync', desc: 'Flush pending Hindsight memory queue', category: 'Memory', memberAllowed: false },
+  { cmd: '/share last-clip 15m', desc: 'Create an ephemeral VaultGate Funnel link for the latest clip', category: 'Files', memberAllowed: false },
+  { cmd: '/funnel off', desc: 'Emergency Kill-Switch: revoke all active VaultGate shares', category: 'Security', memberAllowed: false },
+  { cmd: '/ocr Shared/receipt.png', desc: 'Queue local WinRT/PDF OCR extraction in DocForge', category: 'Files', memberAllowed: false },
+  { cmd: '/wake main', desc: 'Send Wake-on-LAN Magic Packet to Main PC', category: 'Network', memberAllowed: false },
+  { cmd: '/sleep main', desc: 'Trigger remote suspend on Main PC', category: 'Network', memberAllowed: false },
+  { cmd: '/secret', desc: 'Check Dead-Drop Argon2id vault status and matching keys', category: 'Security', memberAllowed: false },
+  { cmd: '/focus 60', desc: 'Enable NetLens Focus-Mode DNS shield for 60 minutes', category: 'Network', memberAllowed: false },
+  { cmd: '/dns doubleclick.net', desc: 'Test NetLens DNS policy and DoH resolver', category: 'Network', memberAllowed: false },
+  { cmd: '/tunnel https://example.com', desc: 'Open a public URL inside an isolated VaultTunnel tab', category: 'Network', memberAllowed: false },
 ];
 
 export const OmnibarDialog: React.FC<OmnibarDialogProps> = ({
   open,
+  isAdmin = true,
   onClose,
   onSelectNote,
   onDataMutated,
@@ -171,6 +173,16 @@ export const OmnibarDialog: React.FC<OmnibarDialogProps> = ({
     }
   };
 
+  const visiblePresets = isAdmin
+    ? SLASH_PRESETS
+    : SLASH_PRESETS.filter((item) => item.memberAllowed);
+
+  useEffect(() => {
+    if (!isAdmin && mode === 'hindsight') {
+      setMode('fast');
+    }
+  }, [isAdmin, mode]);
+
   return (
     <dialog
       ref={dialogRef}
@@ -184,7 +196,7 @@ export const OmnibarDialog: React.FC<OmnibarDialogProps> = ({
     >
       <div className="dialog-head">
         <h2 id="omnibar-title" className="dialog-title">
-          Command Palette (SPINE-02)
+          Command Palette
         </h2>
         <button type="button" className="btn btn-sm" onClick={onClose} aria-label="Close command palette">
           <CloseIcon size={14} />
@@ -203,15 +215,17 @@ export const OmnibarDialog: React.FC<OmnibarDialogProps> = ({
           >
             Fast FTS5
           </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === 'hindsight'}
-            className="seg-tab"
-            onClick={() => setMode('hindsight')}
-          >
-            ? Hindsight Recall
-          </button>
+          {isAdmin && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'hindsight'}
+              className="seg-tab"
+              onClick={() => setMode('hindsight')}
+            >
+              ? Hindsight Recall
+            </button>
+          )}
           <button
             type="button"
             role="tab"
@@ -238,10 +252,12 @@ export const OmnibarDialog: React.FC<OmnibarDialogProps> = ({
             aria-label="Search or enter a slash command"
             placeholder={
               mode === 'command'
-                ? 'Type /status, /whoami, /note <title> | <body>, or /sync'
+                ? isAdmin
+                  ? 'Type /status, /whoami, /note <title> | <body>, or /clip <text>'
+                  : 'Type /status, /whoami, or /clip <text>'
                 : mode === 'hindsight'
                   ? 'Ask a natural language recall query (falls back to FTS5 if offline)'
-                  : 'Search SQLite FTS5 across Obsidian notes and indexed records...'
+                  : 'Search SQLite FTS5 across indexed records...'
             }
           />
           {mode === 'command' && (
@@ -268,7 +284,7 @@ export const OmnibarDialog: React.FC<OmnibarDialogProps> = ({
 
         {loading && (
           <div className="state-box" aria-live="polite">
-            Querying VaultOS Spine...
+            Querying VaultOS...
           </div>
         )}
 
@@ -313,7 +329,7 @@ export const OmnibarDialog: React.FC<OmnibarDialogProps> = ({
               </div>
             ) : query.replace(/^\?/, '').trim() ? (
               <div className="state-box">
-                <strong>No matching records found.</strong> Try another keyword, or create a new Obsidian note from Overview.
+                <strong>No matching records found.</strong> Try another keyword.
               </div>
             ) : (
               <div className="state-box">
@@ -331,9 +347,9 @@ export const OmnibarDialog: React.FC<OmnibarDialogProps> = ({
                 <div style={{ marginTop: 4 }}>{cmdResult.message}</div>
               </div>
             )}
-            <div className="panel-meta">Available and Roadmap Slash Commands</div>
+            <div className="panel-meta">Available Slash Commands</div>
             <div className="note-list">
-              {SLASH_PRESETS.map((item) => (
+              {visiblePresets.map((item) => (
                 <button
                   key={item.cmd}
                   type="button"
@@ -347,8 +363,8 @@ export const OmnibarDialog: React.FC<OmnibarDialogProps> = ({
                     <div className="note-row-title mono">{item.cmd}</div>
                     <div className="note-row-preview">{item.desc}</div>
                   </div>
-                  <span className={`tag-box ${item.live ? 'tag-accent' : ''}`}>
-                    {item.phase}
+                  <span className="tag-box tag-accent">
+                    {item.category}
                   </span>
                 </button>
               ))}

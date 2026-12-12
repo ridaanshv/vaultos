@@ -49,7 +49,7 @@ export const TermsView: React.FC = () => (
 
       <h2 className="panel-title">2. Zero-Standing-Exposure Funnel Policy</h2>
       <p style={{ margin: 0 }}>
-        External sharing through VaultGate (Phase 2) mounts Tailscale Funnel exclusively on <code>/public/s</code> with mandatory expiration timestamps and automatic listener teardown once active shares reach zero.
+        External sharing through VaultGate mounts Tailscale Funnel exclusively on <code>/public/s</code> with mandatory expiration timestamps and automatic listener teardown once active shares reach zero.
       </p>
 
       <h2 className="panel-title">3. Backup &amp; Recovery</h2>

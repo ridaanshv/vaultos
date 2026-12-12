@@ -54,6 +54,42 @@ async def spine_status(
     mem = psutil.virtual_memory()
     cpu_pct = psutil.cpu_percent(interval=None)
 
+    watchdog = getattr(request.app.state, "watchdog", None)
+    resolver = getattr(request.app.state, "whois_resolver", None)
+    self_node = await resolver.get_local_self_node() if resolver is not None else None
+    server_hostname = (self_node or {}).get("hostname") or platform.node()
+    is_host = watchdog.is_host_identity(identity, self_node) if watchdog is not None else True
+    client_snap = (
+        watchdog.get_fresh_device_telemetry(identity)
+        if (watchdog is not None and not is_host)
+        else None
+    )
+
+    if client_snap is not None:
+        host_block = {
+            "os": client_snap["os"],
+            "cpu_percent": client_snap["cpu_percent"],
+            "ram_used_percent": client_snap["ram_used_percent"],
+            "ram_total_gb": client_snap["ram_total_gb"],
+            "disk_free_gb": client_snap["disk_vault_free_gb"],
+            "disk_total_gb": client_snap["disk_vault_total_gb"],
+            "telemetry_source": "client_agent",
+            "device_hostname": client_snap["device_name"],
+            "server_hostname": server_hostname,
+        }
+    else:
+        host_block = {
+            "os": detect_os_label(),
+            "cpu_percent": round(float(cpu_pct), 1),
+            "ram_used_percent": round(float(mem.percent), 1),
+            "ram_total_gb": round(mem.total / (1024**3), 1),
+            "disk_free_gb": round(disk_usage.free / (1024**3), 1),
+            "disk_total_gb": round(disk_usage.total / (1024**3), 1),
+            "telemetry_source": "host_server" if is_host else "server_fallback",
+            "device_hostname": server_hostname if is_host else identity.hostname,
+            "server_hostname": server_hostname,
+        }
+
     async with db.connect() as conn:
         row = await (
             await conn.execute("SELECT COUNT(*) FROM vaultgate_shares WHERE is_active = 1;")
@@ -75,14 +111,7 @@ async def spine_status(
         "timestamp": now_ist_iso(),
         "phase": "Phase 4: Complete 11-Module Personal Server OS (v1.0.0)",
         "identity": identity.model_dump(),
-        "host": {
-            "os": detect_os_label(),
-            "cpu_percent": round(float(cpu_pct), 1),
-            "ram_used_percent": round(float(mem.percent), 1),
-            "ram_total_gb": round(mem.total / (1024**3), 1),
-            "disk_free_gb": round(disk_usage.free / (1024**3), 1),
-            "disk_total_gb": round(disk_usage.total / (1024**3), 1),
-        },
+        "host": host_block,
         "sqlite": sqlite_info,
         "obsidian": {
             "vault_path": str(cfg.obsidian_vault_path) if is_admin else "[REDACTED_ADMIN_ONLY]",

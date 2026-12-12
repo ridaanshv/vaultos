@@ -114,7 +114,7 @@ export const LanRadarView: React.FC<LanRadarViewProps> = ({ isAdmin, onDataMutat
     <>
       <div className="page-header">
         <div>
-          <h1 className="page-title">LAN Device Radar (MOD-06)</h1>
+          <h1 className="page-title">LAN Device Radar</h1>
           <p className="page-subtitle">
             Local subnet ARP presence tracker, unknown-MAC intruder alerting, and Layer-2 Wake-on-LAN Main PC Power Deck.
           </p>

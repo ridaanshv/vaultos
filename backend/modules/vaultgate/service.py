@@ -212,11 +212,7 @@ class VaultGateService:
             await conn.commit()
 
     def _assert_shareable_source_path(self, candidate: Path) -> Path:
-        allowed_roots = (
-            self.config.home_vault_path.resolve(),
-            self.config.clipdrop_storage_path.resolve(),
-            self.config.docforge_output_path.resolve(),
-        )
+        allowed_roots = tuple(self.config.allowed_media_roots)
         if candidate.is_symlink():
             raise PermissionError("Symlink sharing is forbidden.")
         resolved = candidate.resolve()
@@ -269,11 +265,11 @@ class VaultGateService:
                 if not row:
                     raise FileNotFoundError(f"Home Vault file_id not found: {file_id}")
                 resolved_file_id = str(row["file_id"])
-                src_path = self.config.home_vault_path / str(row["relative_path"])
+                src_path = self.config.resolve_vault_source(str(row["relative_path"]))
                 title = title or str(row["filename"])
             elif relative_vault_path:
                 clean = relative_vault_path.strip().replace("\\", "/").lstrip("/")
-                src_path = self.config.home_vault_path / clean
+                src_path = self.config.resolve_vault_source(clean)
                 title = title or src_path.name
             else:
                 raise ValueError("FILE_DOWNLOAD share requires file_id or relative_vault_path.")

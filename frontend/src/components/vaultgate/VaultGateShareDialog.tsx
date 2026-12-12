@@ -111,7 +111,7 @@ export const VaultGateShareDialog: React.FC<VaultGateShareDialogProps> = ({
     >
       <div className="dialog-head">
         <h2 id="vg-share-title" className="dialog-title">
-          <LinkShareIcon size={16} /> VaultGate Ephemeral Share (MOD-11)
+          <LinkShareIcon size={16} /> VaultGate Ephemeral Share
         </h2>
         <button type="button" className="btn btn-sm" onClick={onClose} aria-label="Close share dialog">
           <CloseIcon size={14} /> Close

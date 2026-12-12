@@ -7,21 +7,26 @@ import {
   type SearchResponse,
   type SpineStatus,
 } from '../api/client';
+import type { NavRoute } from '../components/layout/AppShell';
 import { CloseIcon, PlusIcon, RefreshIcon } from '../components/icons/VaultIcons';
 import { useDialogLightDismiss } from '../hooks/useDialogLightDismiss';
 
 interface OverviewMemoryViewProps {
   status: SpineStatus | null;
+  effectiveRole?: 'ADMIN' | 'MEMBER';
   selectedNotePath: string | null;
   onSelectNotePath: (path: string | null) => void;
+  onNavigate?: (next: NavRoute) => void;
   refreshTick: number;
   onRefreshGlobal: () => void;
 }
 
 export const OverviewMemoryView: React.FC<OverviewMemoryViewProps> = ({
   status,
+  effectiveRole = 'ADMIN',
   selectedNotePath,
   onSelectNotePath,
+  onNavigate,
   refreshTick,
   onRefreshGlobal,
 }) => {
@@ -51,7 +56,7 @@ export const OverviewMemoryView: React.FC<OverviewMemoryViewProps> = ({
   const [newFolder, setNewFolder] = useState('06_Projects_DevBridge');
   const [newTitle, setNewTitle] = useState('');
   const [newBody, setNewBody] = useState('');
-  const [newTags, setNewTags] = useState('vaultos/note');
+  const [newTags, setNewTags] = useState('');
   const [savingNote, setSavingNote] = useState(false);
 
   const closeComposer = () => {
@@ -71,8 +76,8 @@ export const OverviewMemoryView: React.FC<OverviewMemoryViewProps> = ({
     }
   }, [composerOpen]);
 
-  const isAdmin = status?.identity.role === 'ADMIN';
-  const isMember = status?.identity.role === 'MEMBER';
+  const isAdmin = effectiveRole === 'ADMIN';
+  const isMember = effectiveRole === 'MEMBER';
 
   const loadNotesAndQueue = async () => {
     if (!status) return;
@@ -104,7 +109,7 @@ export const OverviewMemoryView: React.FC<OverviewMemoryViewProps> = ({
 
   useEffect(() => {
     void loadNotesAndQueue();
-  }, [folder, refreshTick, status?.identity.role]);
+  }, [folder, refreshTick, effectiveRole, status?.identity.role]);
 
   useEffect(() => {
     if (!selectedNotePath) {
@@ -209,6 +214,149 @@ export const OverviewMemoryView: React.FC<OverviewMemoryViewProps> = ({
     }
   };
 
+  const handleMemberSearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const q = recallQuery.trim();
+    if (!q) return;
+    setRecallLoading(true);
+    setActionError(null);
+    try {
+      const res = await api.searchOmnibar(q, 'fast');
+      setRecallResult(res);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Shared search failed.');
+    } finally {
+      setRecallLoading(false);
+    }
+  };
+
+  if (isMember) {
+    return (
+      <>
+        <div className="page-header">
+          <div>
+            <h1 className="page-title">Shared Household Hub</h1>
+            <p className="page-subtitle">
+              Access shared files, drop clips across your household Tailnet, and check active DNS protection.
+            </p>
+          </div>
+          <span className="tag-box tag-accent">
+            {status ? `${status.identity.hostname} | MEMBER` : 'MEMBER'}
+          </span>
+        </div>
+
+        {actionError && (
+          <div className="state-box state-error" role="alert">
+            <strong>Search error:</strong> {actionError}
+          </div>
+        )}
+
+        <section className="panel" aria-labelledby="member-quick-actions">
+          <div className="panel-head">
+            <h2 id="member-quick-actions" className="panel-title">
+              Shared Workspace
+            </h2>
+            <span className="panel-meta">Tailnet Household Access</span>
+          </div>
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+              gap: 14,
+            }}
+          >
+            <div className="metric-cell" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div className="metric-label">Shared Storage</div>
+              <div className="metric-value" style={{ fontSize: '1.15rem' }}>Shared Files</div>
+              <div className="metric-note">Browse, upload, and download files in the household Shared folder.</div>
+              <div style={{ marginTop: 'auto' }}>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => onNavigate?.('vault')}
+                >
+                  Open Shared Files
+                </button>
+              </div>
+            </div>
+
+            <div className="metric-cell" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div className="metric-label">Live Dropzone</div>
+              <div className="metric-value" style={{ fontSize: '1.15rem' }}>ClipDrop</div>
+              <div className="metric-note">Send text, links, images, and files across household devices with QR handoff.</div>
+              <div style={{ marginTop: 'auto' }}>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => onNavigate?.('clipdrop')}
+                >
+                  Open ClipDrop
+                </button>
+              </div>
+            </div>
+
+            <div className="metric-cell" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div className="metric-label">DNS Protection</div>
+              <div className="metric-value" style={{ fontSize: '1.15rem' }}>Network Shield</div>
+              <div className="metric-note">View active tracker blocking and household DNS shield status.</div>
+              <div style={{ marginTop: 'auto' }}>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => onNavigate?.('netlens')}
+                >
+                  View Network Shield
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section className="panel" aria-labelledby="member-search-title">
+          <div className="panel-head">
+            <h2 id="member-search-title" className="panel-title">
+              Shared Search
+            </h2>
+            <span className="panel-meta">Shared clips and files only</span>
+          </div>
+          <form className="inline-form" onSubmit={(e) => void handleMemberSearch(e)} style={{ marginBottom: 12 }}>
+            <input
+              type="search"
+              className="input"
+              value={recallQuery}
+              onChange={(e) => setRecallQuery(e.target.value)}
+              aria-label="Search shared clips and files"
+              placeholder="Search shared clips and files..."
+            />
+            <button type="submit" className="btn btn-primary" disabled={recallLoading || !recallQuery.trim()}>
+              {recallLoading ? 'Searching...' : 'Search'}
+            </button>
+          </form>
+
+          {recallResult && (
+            <div className="state-box" aria-live="polite">
+              <strong>
+                {recallResult.results.length} shared result(s) ({recallResult.elapsed_ms} ms)
+              </strong>
+              {recallResult.results.length > 0 ? (
+                <ul style={{ margin: '8px 0 0', paddingLeft: 18 }}>
+                  {recallResult.results.slice(0, 8).map((hit) => (
+                    <li key={hit.item_id}>
+                      <strong>{hit.title}</strong>{' '}
+                      <span className="panel-meta">({hit.source_module})</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p style={{ margin: '6px 0 0' }}>No matching shared items found.</p>
+              )}
+            </div>
+          )}
+        </section>
+      </>
+    );
+  }
+
   return (
     <>
       <div className="page-header">
@@ -270,16 +418,28 @@ export const OverviewMemoryView: React.FC<OverviewMemoryViewProps> = ({
           </div>
         </div>
         <div className="metric-cell">
-          <div className="metric-label">Host Compute</div>
+          <div className="metric-label">
+            {status?.host.telemetry_source === 'client_agent'
+              ? `Device Compute (${status.host.device_hostname || 'This Device'})`
+              : 'Host Compute'}
+          </div>
           <div className="metric-value">
             {status ? `${status.host.cpu_percent}% CPU` : '...'}
           </div>
           <div className="metric-note">
-            {status ? `${status.host.ram_used_percent}% of ${status.host.ram_total_gb} GB RAM` : 'Reading host vitals'}
+            {status
+              ? `${status.host.ram_used_percent}% of ${status.host.ram_total_gb} GB RAM${
+                  status.host.telemetry_source === 'server_fallback' && status.host.server_hostname
+                    ? ` (Server: ${status.host.server_hostname})`
+                    : ''
+                }`
+              : 'Reading host vitals'}
           </div>
         </div>
         <div className="metric-cell">
-          <div className="metric-label">Vault Disk Free</div>
+          <div className="metric-label">
+            {status?.host.telemetry_source === 'client_agent' ? 'Device Disk Free' : 'Vault Disk Free'}
+          </div>
           <div className="metric-value">
             {status ? `${status.host.disk_free_gb} GB` : '...'}
           </div>

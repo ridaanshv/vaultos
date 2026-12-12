@@ -280,6 +280,12 @@ class DatabaseManager:
     async def initialize(self) -> None:
         async with self.connect() as conn:
             await conn.executescript(SCHEMA_SQL)
+            cur = await conn.execute("PRAGMA table_info(clips);")
+            existing_cols = {str(r["name"]) for r in await cur.fetchall()}
+            if "otp_code" not in existing_cols:
+                await conn.execute("ALTER TABLE clips ADD COLUMN otp_code TEXT;")
+            if "detected_url" not in existing_cols:
+                await conn.execute("ALTER TABLE clips ADD COLUMN detected_url TEXT;")
             await conn.commit()
 
     async def upsert_fts(

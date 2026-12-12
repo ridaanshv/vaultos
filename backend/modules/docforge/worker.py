@@ -140,8 +140,13 @@ class DocForgeWorker:
     def _safe_input_path(self, raw_path: str) -> Path:
         candidate = Path(raw_path)
         if not candidate.is_absolute():
-            candidate = self.config.home_vault_path / raw_path
-        return engine.assert_path_within_root(candidate, self.config.data_dir_path)
+            candidate = self.config.resolve_vault_source(raw_path)
+        for root in self.config.allowed_media_roots:
+            try:
+                return engine.assert_path_within_root(candidate, root)
+            except PermissionError:
+                continue
+        raise PermissionError("Input file path is outside allowed VaultOS storage roots.")
 
     async def execute_job_id(self, job_id: str) -> dict[str, Any]:
         job = await self.get_job(job_id)

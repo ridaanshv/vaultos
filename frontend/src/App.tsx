@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { api, type SpineStatus } from './api/client';
+import { api, setRolePreviewOverride, type SpineStatus } from './api/client';
 import { AppShell, type NavRoute } from './components/layout/AppShell';
 import { OmnibarDialog } from './components/omnibar/OmnibarDialog';
 import { PingHubToast } from './components/pinghub/PingHubToast';
@@ -19,6 +19,15 @@ import { TailscaleGuardView } from './views/TailscaleGuardView';
 import { VaultGateView } from './views/VaultGateView';
 import { VaultTunnelView } from './views/VaultTunnelView';
 import { WatchdogView } from './views/WatchdogView';
+
+const MEMBER_ALLOWED_ROUTES: ReadonlySet<NavRoute> = new Set([
+  'overview',
+  'vault',
+  'clipdrop',
+  'netlens',
+  'privacy',
+  'terms',
+]);
 
 function routeFromPathname(pathname: string): NavRoute {
   switch (pathname) {
@@ -70,11 +79,16 @@ export const App: React.FC = () => {
   const [selectedNotePath, setSelectedNotePath] = useState<string | null>(null);
   const [pendingTunnelUrl, setPendingTunnelUrl] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
+  const [canSwitchRole, setCanSwitchRole] = useState(false);
+  const [memberPreview, setMemberPreview] = useState(false);
 
   const loadStatus = useCallback(async () => {
     try {
       const next = await api.getStatus();
       setStatus(next);
+      if (next.identity.role === 'ADMIN') {
+        setCanSwitchRole(true);
+      }
       setStatusError(null);
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : 'Unable to reach VaultOS Spine API.');
@@ -110,6 +124,27 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const handleToggleRolePreview = useCallback(() => {
+    setMemberPreview((prev) => {
+      const next = !prev;
+      setRolePreviewOverride(next ? 'MEMBER' : null);
+      if (next && !MEMBER_ALLOWED_ROUTES.has(route)) {
+        navigate('overview');
+      }
+      setRefreshTick((t) => t + 1);
+      return next;
+    });
+  }, [navigate, route]);
+
+  const effectiveRole: 'ADMIN' | 'MEMBER' =
+    memberPreview || status?.identity.role === 'MEMBER' ? 'MEMBER' : 'ADMIN';
+
+  useEffect(() => {
+    if (effectiveRole === 'MEMBER' && !MEMBER_ALLOWED_ROUTES.has(route)) {
+      navigate('overview');
+    }
+  }, [effectiveRole, route, navigate]);
+
   const handleSelectNoteFromOmnibar = useCallback(
     (relativePath: string) => {
       setSelectedNotePath(relativePath);
@@ -130,13 +165,17 @@ export const App: React.FC = () => {
     [navigate]
   );
 
-  const isAdmin = status?.identity.role === 'ADMIN';
+  const isAdmin = effectiveRole === 'ADMIN' && status?.identity.role === 'ADMIN';
 
   return (
     <AppShell
       route={route}
       onNavigate={navigate}
       identity={status?.identity ?? null}
+      effectiveRole={effectiveRole}
+      canSwitchRole={canSwitchRole}
+      memberPreview={memberPreview}
+      onToggleRolePreview={handleToggleRolePreview}
       funnelStatus={status?.funnel.status ?? 'OFF'}
       activeShares={status?.funnel.active_shares ?? 0}
       focusActive={status?.netlens?.focus_active ?? false}
@@ -153,8 +192,10 @@ export const App: React.FC = () => {
       {route === 'overview' && (
         <OverviewMemoryView
           status={status}
+          effectiveRole={effectiveRole}
           selectedNotePath={selectedNotePath}
           onSelectNotePath={setSelectedNotePath}
+          onNavigate={navigate}
           refreshTick={refreshTick}
           onRefreshGlobal={triggerGlobalRefresh}
         />
@@ -226,6 +267,7 @@ export const App: React.FC = () => {
 
       <OmnibarDialog
         open={omnibarOpen}
+        isAdmin={isAdmin}
         onClose={() => setOmnibarOpen(false)}
         onSelectNote={handleSelectNoteFromOmnibar}
         onDataMutated={triggerGlobalRefresh}

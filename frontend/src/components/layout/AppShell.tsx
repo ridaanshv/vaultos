@@ -46,6 +46,10 @@ interface AppShellProps {
   route: NavRoute;
   onNavigate: (next: NavRoute) => void;
   identity: Identity | null;
+  effectiveRole: 'ADMIN' | 'MEMBER';
+  canSwitchRole?: boolean;
+  memberPreview?: boolean;
+  onToggleRolePreview?: () => void;
   funnelStatus: 'OFF' | 'ACTIVE';
   activeShares: number;
   focusActive?: boolean;
@@ -55,35 +59,46 @@ interface AppShellProps {
   children: React.ReactNode;
 }
 
-const PHASE2_NAV: Array<{ id: NavRoute; title: string; sub: string; icon: React.ReactNode }> = [
-  { id: 'vault', title: 'Home Vault', sub: 'MOD-01 Files & Magic Folders', icon: <FolderIcon size={16} /> },
-  { id: 'clipdrop', title: 'ClipDrop', sub: 'MOD-02 Drops, 30d Clipboard & QR', icon: <ClipboardIcon size={16} /> },
-  { id: 'docforge', title: 'DocForge', sub: 'MOD-03 OCR, PDF, LinkRot & Receipts', icon: <FileDocIcon size={16} /> },
-  { id: 'vaultgate', title: 'VaultGate', sub: 'MOD-11 Funnel Airlock & DropBox', icon: <LinkShareIcon size={16} /> },
+const FILES_AND_DROPS_NAV: Array<{ id: NavRoute; title: string; sub: string; icon: React.ReactNode }> = [
+  { id: 'vault', title: 'Home Vault', sub: 'Live shared drives & Magic Folders', icon: <FolderIcon size={16} /> },
+  { id: 'clipdrop', title: 'ClipDrop', sub: 'Live drops, clipboard & QR', icon: <ClipboardIcon size={16} /> },
+  { id: 'docforge', title: 'DocForge', sub: 'OCR, PDF tools & receipts', icon: <FileDocIcon size={16} /> },
+  { id: 'vaultgate', title: 'VaultGate', sub: 'Expiring public links & DropBox', icon: <LinkShareIcon size={16} /> },
 ];
 
-const PHASE3_NAV: Array<{ id: NavRoute; title: string; sub: string; icon: React.ReactNode }> = [
-  { id: 'watchdog', title: 'Watchdog Blackbox', sub: 'MOD-05 Vitals, Backup & Shell', icon: <TerminalIcon size={16} /> },
-  { id: 'lan', title: 'LAN Device Radar', sub: 'MOD-06 Presence & Wake-on-LAN', icon: <RadarIcon size={16} /> },
-  { id: 'deaddrop', title: 'Dead-Drop Vault', sub: 'MOD-07 Argon2id + AES-256-GCM', icon: <KeyVaultIcon size={16} /> },
-  { id: 'devbridge', title: 'DevBridge & PingHub', sub: 'MOD-09 Git Sync & MOD-10 OTP', icon: <GitBranchIcon size={16} /> },
+const INFRA_AND_VAULT_NAV: Array<{ id: NavRoute; title: string; sub: string; icon: React.ReactNode }> = [
+  { id: 'watchdog', title: 'Watchdog Blackbox', sub: 'Vitals, cold backups & shell', icon: <TerminalIcon size={16} /> },
+  { id: 'lan', title: 'LAN Device Radar', sub: 'Household presence & Wake-on-LAN', icon: <RadarIcon size={16} /> },
+  { id: 'deaddrop', title: 'Dead-Drop Vault', sub: 'Encrypted secrets & .env bundles', icon: <KeyVaultIcon size={16} /> },
+  { id: 'devbridge', title: 'DevBridge & PingHub', sub: 'Git mirrors & live OTP relay', icon: <GitBranchIcon size={16} /> },
 ];
 
-const PHASE4_NAV: Array<{ id: NavRoute; title: string; sub: string; icon: React.ReactNode }> = [
-  { id: 'netlens', title: 'NetLens DNS Shield', sub: 'MOD-04 Sinkhole & Focus Mode', icon: <FilterIcon size={16} /> },
-  { id: 'tunnel', title: 'VaultTunnel Browser', sub: 'MOD-08 Isolated Tab & Clipper', icon: <GlobeIcon size={16} /> },
+const NETWORK_AND_BROWSER_NAV: Array<{ id: NavRoute; title: string; sub: string; icon: React.ReactNode }> = [
+  { id: 'netlens', title: 'NetLens DNS Shield', sub: 'Tracker sinkhole & Focus Shield', icon: <FilterIcon size={16} /> },
+  { id: 'tunnel', title: 'VaultTunnel Browser', sub: 'Airlocked remote tab & clipper', icon: <GlobeIcon size={16} /> },
 ];
 
-const SPINE_NAV: Array<{ id: NavRoute; title: string; sub: string; icon: React.ReactNode }> = [
-  { id: 'overview', title: 'Overview & Memory', sub: 'Obsidian + FTS5 + Hindsight', icon: <FolderIcon size={16} /> },
-  { id: 'guard', title: 'Tailscale WhoIs Guard', sub: 'Identity, Roles & Funnel Jail', icon: <ShieldIcon size={16} /> },
-  { id: 'events', title: 'Event Bus & Audit Log', sub: 'SPINE-03 Events & Pipelines', icon: <ActivityIcon size={16} /> },
+const CONTROL_PLANE_NAV: Array<{ id: NavRoute; title: string; sub: string; icon: React.ReactNode }> = [
+  { id: 'overview', title: 'Overview & Memory', sub: 'Obsidian, FTS5 & Hindsight', icon: <FolderIcon size={16} /> },
+  { id: 'guard', title: 'Tailscale Access Guard', sub: 'Devices, roles & Funnel jail', icon: <ShieldIcon size={16} /> },
+  { id: 'events', title: 'Event Bus & Audit Log', sub: 'System events & pipelines', icon: <ActivityIcon size={16} /> },
+];
+
+const MEMBER_COMMON_NAV: Array<{ id: NavRoute; title: string; sub: string; icon: React.ReactNode }> = [
+  { id: 'overview', title: 'Shared Hub', sub: 'Household workspace & search', icon: <FolderIcon size={16} /> },
+  { id: 'vault', title: 'Shared Files', sub: 'Browse & upload to Shared', icon: <FolderIcon size={16} /> },
+  { id: 'clipdrop', title: 'ClipDrop', sub: 'Shared text, links & images', icon: <ClipboardIcon size={16} /> },
+  { id: 'netlens', title: 'Network Shield', sub: 'Ad blocking & Focus status', icon: <FilterIcon size={16} /> },
 ];
 
 export const AppShell: React.FC<AppShellProps> = ({
   route,
   onNavigate,
   identity,
+  effectiveRole,
+  canSwitchRole = false,
+  memberPreview = false,
+  onToggleRolePreview,
   funnelStatus,
   activeShares,
   focusActive = false,
@@ -119,7 +134,7 @@ export const AppShell: React.FC<AppShellProps> = ({
     closeDrawer();
   };
 
-  const renderNavList = (items: typeof PHASE2_NAV) => (
+  const renderNavList = (items: typeof FILES_AND_DROPS_NAV) => (
     <ul className="nav-list">
       {items.map((item) => (
         <li key={item.id}>
@@ -140,51 +155,62 @@ export const AppShell: React.FC<AppShellProps> = ({
     </ul>
   );
 
-  const renderNavSections = () => (
-    <>
-      <div>
-        <h2 className="nav-section-label">Productivity Core (Phase 2)</h2>
-        {renderNavList(PHASE2_NAV)}
-      </div>
+  const renderNavSections = () => {
+    if (effectiveRole === 'MEMBER') {
+      return (
+        <div>
+          <h2 className="nav-section-label">Shared Workspace</h2>
+          {renderNavList(MEMBER_COMMON_NAV)}
+        </div>
+      );
+    }
 
-      <div>
-        <h2 className="nav-section-label">Resilience &amp; Security (Phase 3)</h2>
-        {renderNavList(PHASE3_NAV)}
-      </div>
+    return (
+      <>
+        <div>
+          <h2 className="nav-section-label">Files &amp; Drops</h2>
+          {renderNavList(FILES_AND_DROPS_NAV)}
+        </div>
 
-      <div>
-        <h2 className="nav-section-label">Network &amp; Browser (Phase 4)</h2>
-        {renderNavList(PHASE4_NAV)}
-      </div>
+        <div>
+          <h2 className="nav-section-label">Infrastructure &amp; Vault</h2>
+          {renderNavList(INFRA_AND_VAULT_NAV)}
+        </div>
 
-      <div>
-        <h2 className="nav-section-label">System Spine (Phase 1)</h2>
-        {renderNavList(SPINE_NAV)}
-      </div>
+        <div>
+          <h2 className="nav-section-label">Network &amp; Browser</h2>
+          {renderNavList(NETWORK_AND_BROWSER_NAV)}
+        </div>
 
-      <div>
-        <h2 className="nav-section-label">Roadmap Modules</h2>
-        <ul className="nav-list">
-          <li>
-            <button
-              type="button"
-              className="nav-item-btn"
-              aria-current={route === 'roadmap' ? 'page' : undefined}
-              onClick={() => handleSelectNav('roadmap')}
-            >
-              <span style={{ marginTop: 2 }}>
-                <LayersIcon size={16} />
-              </span>
-              <span>
-                <span className="nav-item-title">Phases 2 to 4</span>
-                <span className="nav-item-sub">MOD-01 through MOD-11</span>
-              </span>
-            </button>
-          </li>
-        </ul>
-      </div>
-    </>
-  );
+        <div>
+          <h2 className="nav-section-label">Memory &amp; Control Plane</h2>
+          {renderNavList(CONTROL_PLANE_NAV)}
+        </div>
+
+        <div>
+          <h2 className="nav-section-label">System</h2>
+          <ul className="nav-list">
+            <li>
+              <button
+                type="button"
+                className="nav-item-btn"
+                aria-current={route === 'roadmap' ? 'page' : undefined}
+                onClick={() => handleSelectNav('roadmap')}
+              >
+                <span style={{ marginTop: 2 }}>
+                  <LayersIcon size={16} />
+                </span>
+                <span>
+                  <span className="nav-item-title">System Services</span>
+                  <span className="nav-item-sub">11 active services &amp; storage</span>
+                </span>
+              </button>
+            </li>
+          </ul>
+        </div>
+      </>
+    );
+  };
 
   return (
     <div className="app-shell">
@@ -241,6 +267,16 @@ export const AppShell: React.FC<AppShellProps> = ({
         </button>
 
         <div className="topbar-right">
+          {canSwitchRole && onToggleRolePreview && (
+            <button
+              type="button"
+              className={`btn btn-sm ${memberPreview ? 'btn-primary' : ''}`}
+              onClick={onToggleRolePreview}
+              aria-label={`Switch to ${memberPreview ? 'Admin' : 'Member'} view`}
+            >
+              View: <strong>{memberPreview ? 'Member' : 'Admin'}</strong>
+            </button>
+          )}
           {focusActive && (
             <button
               type="button"
@@ -251,14 +287,16 @@ export const AppShell: React.FC<AppShellProps> = ({
               Focus: <strong>ON</strong>
             </button>
           )}
-          <button
-            type="button"
-            className={`btn btn-sm status-chip ${activeShares > 0 ? 'btn-primary' : ''}`}
-            onClick={() => handleSelectNav('vaultgate')}
-            aria-label="Open VaultGate Funnel status"
-          >
-            Funnel: <strong>{activeShares > 0 ? `${activeShares} Active` : funnelStatus}</strong>
-          </button>
+          {effectiveRole === 'ADMIN' && (
+            <button
+              type="button"
+              className={`btn btn-sm status-chip ${activeShares > 0 ? 'btn-primary' : ''}`}
+              onClick={() => handleSelectNav('vaultgate')}
+              aria-label="Open VaultGate Funnel status"
+            >
+              Funnel: <strong>{activeShares > 0 ? `${activeShares} Active` : funnelStatus}</strong>
+            </button>
+          )}
           <button
             type="button"
             className="btn btn-sm"
@@ -289,7 +327,7 @@ export const AppShell: React.FC<AppShellProps> = ({
         <div className="drawer-content">
           {identity && (
             <div className="state-box mono">
-              {identity.hostname} ({identity.tailscale_ip}) | {identity.role}
+              {identity.hostname} ({identity.tailscale_ip}) | {effectiveRole}
             </div>
           )}
           <nav aria-label="Mobile navigation">{renderNavSections()}</nav>
@@ -308,7 +346,7 @@ export const AppShell: React.FC<AppShellProps> = ({
 
       <footer className="app-footer">
         <div className="footer-inner">
-          <span>VaultOS (TailCore) Phase 3 | Local Tailnet Modular Monolith</span>
+          <span>VaultOS v1.0 | Private Tailscale Personal Server</span>
           <div className="footer-links">
             <button
               type="button"

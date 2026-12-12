@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import asyncio
+import json
 from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from core.tailscale_auth import Identity, require_admin, require_tailnet
+from modules.clipdrop.service import _UNSET
 
 router = APIRouter(prefix="/api/clipdrop", tags=["clipdrop"])
 
@@ -15,10 +18,19 @@ _XSS_ATTACH_EXTS = {".html", ".htm", ".svg", ".js", ".mjs", ".xml"}
 
 
 class TextDropRequest(BaseModel):
-    clip_type: Literal["TEXT", "CODE", "URL"] = "TEXT"
+    clip_type: Literal["AUTO", "TEXT", "CODE", "URL", "OTP"] = "AUTO"
     title: str | None = Field(default=None, max_length=160)
     text_content: str = Field(min_length=1, max_length=100_000)
     auto_pipeline: bool = False
+    ttl_seconds: int | None = Field(default=None, ge=0, le=604800)
+    pinned: bool = False
+
+
+class UpdateClipRequest(BaseModel):
+    title: str | None = Field(default=None, max_length=160)
+    pinned: bool | None = None
+    ttl_seconds: int | None = Field(default=None, ge=0, le=604800)
+    clear_expiry: bool = False
 
 
 class ClipboardHistoryRequest(BaseModel):
@@ -26,16 +38,76 @@ class ClipboardHistoryRequest(BaseModel):
     title: str | None = Field(default=None, max_length=160)
 
 
+@router.get("/stream")
+async def stream_clipdrop_events(
+    request: Request,
+    identity: Identity = Depends(require_tailnet),
+):
+    svc = request.app.state.clipdrop
+    try:
+        sub_entry = svc.subscribe_sse(identity.role)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    q, _ = sub_entry
+
+    async def _event_gen():
+        try:
+            yield f"event: connected\ndata: {json.dumps({'status': 'connected'})}\n\n"
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    msg = await asyncio.wait_for(q.get(), timeout=25.0)
+                    yield f"event: {msg['event']}\ndata: {json.dumps(msg['data'])}\n\n"
+                except asyncio.TimeoutError:
+                    yield ": heartbeat\n\n"
+        finally:
+            svc.unsubscribe_sse(sub_entry)
+
+    return StreamingResponse(
+        _event_gen(),
+        media_type="text/event-stream; charset=utf-8",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
 @router.get("/feed")
 async def get_clipdrop_feed(
     request: Request,
     type: str = Query(default="all"),
+    q: str = Query(default="", max_length=200),
+    pinned: bool = Query(default=False),
     limit: int = Query(default=50, ge=1, le=200),
     identity: Identity = Depends(require_tailnet),
 ) -> dict[str, Any]:
     svc = request.app.state.clipdrop
-    items = await svc.list_feed(filter_type=type, role=identity.role, limit=limit)
-    return {"clips": items, "count": len(items)}
+    items = await svc.list_feed(
+        filter_type=type,
+        role=identity.role,
+        limit=limit,
+        search_query=q,
+        pinned_only=pinned,
+    )
+    bridge = await svc.get_bridge_status(role=identity.role)
+    return {"clips": items, "count": len(items), "bridge": bridge}
+
+
+@router.get("/latest")
+async def get_latest_clip(
+    request: Request,
+    type: str = Query(default="all"),
+    identity: Identity = Depends(require_tailnet),
+) -> dict[str, Any]:
+    svc = request.app.state.clipdrop
+    clip = await svc.get_latest(role=identity.role, filter_type=type)
+    if not clip:
+        raise HTTPException(status_code=404, detail="No clips available.")
+    return {"clip": clip}
 
 
 @router.post("/drop", status_code=201)
@@ -53,6 +125,8 @@ async def drop_text_clip(
             title=body.title,
             is_clipboard_auto=False,
             auto_pipeline=body.auto_pipeline,
+            ttl_seconds=body.ttl_seconds,
+            pinned=body.pinned,
         )
         return {"clip": clip}
     except ValueError as exc:
@@ -69,6 +143,8 @@ async def drop_file_clip(
     clip_type: str | None = Form(default=None),
     title: str | None = Form(default=None),
     auto_pipeline: bool = Form(default=False),
+    ttl_seconds: int | None = Form(default=None),
+    pinned: bool = Form(default=False),
     identity: Identity = Depends(require_tailnet),
 ) -> dict[str, Any]:
     svc = request.app.state.clipdrop
@@ -90,6 +166,8 @@ async def drop_file_clip(
             title=title,
             content_type=file.content_type,
             auto_pipeline=auto_pipeline,
+            ttl_seconds=ttl_seconds,
+            pinned=pinned,
         )
         return {"clip": clip}
     except ValueError as exc:
@@ -114,6 +192,33 @@ async def ingest_clipboard_history(
     return res
 
 
+@router.patch("/{clip_id}")
+async def update_clip(
+    clip_id: str,
+    body: UpdateClipRequest,
+    request: Request,
+    identity: Identity = Depends(require_tailnet),
+) -> dict[str, Any]:
+    svc = request.app.state.clipdrop
+    clip = await svc.get_clip(clip_id)
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found.")
+    if (int(clip["is_clipboard_auto"]) == 1 or clip.get("otp_code")) and identity.role != "ADMIN":
+        raise HTTPException(status_code=403, detail="ADMIN role required.")
+    ttl_arg: Any = _UNSET
+    if body.clear_expiry:
+        ttl_arg = 0
+    elif body.ttl_seconds is not None:
+        ttl_arg = body.ttl_seconds
+    updated = await svc.update_clip(
+        clip_id,
+        title=body.title,
+        pinned=body.pinned,
+        ttl_seconds=ttl_arg,
+    )
+    return {"clip": updated}
+
+
 @router.patch("/{clip_id}/pin")
 async def pin_clip(
     clip_id: str,
@@ -124,9 +229,19 @@ async def pin_clip(
     clip = await svc.get_clip(clip_id)
     if not clip:
         raise HTTPException(status_code=404, detail="Clip not found.")
-    if int(clip["is_clipboard_auto"]) == 1 and identity.role != "ADMIN":
+    if (int(clip["is_clipboard_auto"]) == 1 or clip.get("otp_code")) and identity.role != "ADMIN":
         raise HTTPException(status_code=403, detail="ADMIN role required.")
     return await svc.toggle_pin(clip_id)
+
+
+@router.delete("/clear")
+async def clear_clips(
+    request: Request,
+    all: bool = Query(default=False),
+    _: Identity = Depends(require_admin),
+) -> dict[str, Any]:
+    svc = request.app.state.clipdrop
+    return await svc.clear_clips(clear_all=all)
 
 
 @router.delete("/{clip_id}")
@@ -152,7 +267,7 @@ async def get_clip_raw_file(
     clip = await svc.get_clip(clip_id)
     if not clip or not clip.get("file_path"):
         raise HTTPException(status_code=404, detail="Clip attachment not found.")
-    if int(clip["is_clipboard_auto"]) == 1 and identity.role != "ADMIN":
+    if (int(clip["is_clipboard_auto"]) == 1 or clip.get("otp_code")) and identity.role != "ADMIN":
         raise HTTPException(status_code=403, detail="ADMIN role required.")
     fp = Path(str(clip["file_path"]))
     if not fp.exists() or not fp.is_file():
@@ -179,7 +294,7 @@ async def get_clip_qr(
     clip = await svc.get_clip(clip_id)
     if not clip:
         raise HTTPException(status_code=404, detail="Clip not found.")
-    if int(clip["is_clipboard_auto"]) == 1 and identity.role != "ADMIN":
+    if (int(clip["is_clipboard_auto"]) == 1 or clip.get("otp_code")) and identity.role != "ADMIN":
         raise HTTPException(status_code=403, detail="ADMIN role required.")
     try:
         return await svc.build_qr(

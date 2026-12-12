@@ -417,3 +417,180 @@ def test_phase4_hindsight_power_pause_live_mock_and_omnibar(
     assert "Focus Shield: ON" in st_cmd.json()["message"]
 
     assert client.post("/api/omnibar/command", json={"command": "/focus off"}).json()["data"]["focus_mode"]["active"] is False
+
+
+def test_live_multiroot_home_vault_in_place_and_member_jail(tmp_path: Path):
+    vf_dir = tmp_path / "ext_VaultFiles"
+    sh_dir = tmp_path / "ext_Shared"
+    (vf_dir / "rids").mkdir(parents=True)
+    (vf_dir / "rids" / "hello.txt").write_text("live vault file", encoding="utf-8")
+    sh_dir.mkdir(parents=True)
+    (sh_dir / "family.txt").write_text("shared family file", encoding="utf-8")
+
+    cfg = VaultOSConfig(
+        repo_root=tmp_path,
+        server={"host": "127.0.0.1", "port": 8480, "dev_mode": True, "funnel_path_prefix": "/public/s"},
+        storage={
+            "data_dir": "data",
+            "database_filename": "vaultos_live_vault_test.db",
+            "obsidian_subpath": "storage/ObsidianVault",
+            "home_vault_roots": {"VaultFiles": str(vf_dir), "Shared": str(sh_dir)},
+            "home_vault_server_url": "https://example-host.ts.net",
+        },
+        watchdog={"fast_interval_seconds": 60, "enable_network_probes": False, "enable_web_terminal": False},
+        lan_radar={"scan_interval_seconds": 120, "broadcast_ip": "127.0.0.1"},
+        netlens={"enable_udp_listener": False, "enable_upstream_network": False},
+    )
+    app = create_app(cfg)
+    app.state.vaultgate.enable_cli_funnel = False
+
+    with TestClient(app) as tc:
+        assert tc.portal is not None
+        tc.portal.call(app.state.lan_radar.stop)
+
+        # Must NOT create duplicate local HomeVault directory
+        assert not (tmp_path / "data" / "storage" / "HomeVault").exists()
+
+        # Bridge status reports live multi-root mounts
+        bs = tc.get("/api/vault/bridge-status")
+        assert bs.status_code == 200
+        bdata = bs.json()
+        assert bdata["live_mode"] is True
+        assert bdata["server_url"] == "https://example-host.ts.net"
+        assert {m["name"] for m in bdata["mounts"]} == {"VaultFiles", "Shared"}
+
+        # ADMIN lists virtual mounts at ""
+        r_root = tc.get("/api/vault/list", params={"path": ""})
+        assert r_root.status_code == 200
+        entries = r_root.json()["entries"]
+        assert {e["name"] for e in entries} == {"VaultFiles", "Shared"}
+        assert all(e.get("is_mount") is True and e.get("mount_online") is True for e in entries)
+
+        # ADMIN browses VaultFiles/rids and soft-deletes into .trash
+        r_rids = tc.get("/api/vault/list", params={"path": "VaultFiles/rids"})
+        assert r_rids.status_code == 200
+        assert [e["name"] for e in r_rids.json()["entries"]] == ["hello.txt"]
+
+        r_del = tc.delete("/api/vault/file", params={"path": "VaultFiles/rids/hello.txt"})
+        assert r_del.status_code == 200
+        assert not (vf_dir / "rids" / "hello.txt").exists()
+        trash_files = list((vf_dir / ".trash").glob("*hello.txt"))
+        assert len(trash_files) == 1
+
+        # MEMBER is jailed to Shared and blocked from VaultFiles
+        m_headers = {"X-VaultOS-Dev-Role": "MEMBER", "X-VaultOS-Dev-User": "family@tailnet"}
+        r_mroot = tc.get("/api/vault/list", params={"path": ""}, headers=m_headers)
+        assert r_mroot.status_code == 200
+        assert [e["name"] for e in r_mroot.json()["entries"]] == ["family.txt"]
+
+        r_mforbid = tc.get("/api/vault/list", params={"path": "VaultFiles"}, headers=m_headers)
+        assert r_mforbid.status_code == 403
+
+
+def test_live_clipdrop_bridge_in_place_and_otp_isolation(tmp_path: Path):
+    import json
+
+    cd_dir = tmp_path / "ext_clipdrop"
+    blobs_dir = cd_dir / "data" / "blobs"
+    blobs_dir.mkdir(parents=True)
+    png_bytes = b"\x89PNG\r\n\x1a\nfake-png-payload"
+    (blobs_dir / "img-1111.png").write_bytes(png_bytes)
+
+    initial_clips = [
+        {
+            "id": "11111111-1111-4111-8111-111111111111",
+            "type": "text",
+            "content": "Live standalone text clip",
+            "title": "Standalone Note",
+            "pinned": False,
+            "createdAt": 1733000000000,
+        },
+        {
+            "id": "22222222-2222-4222-8222-222222222222",
+            "type": "image",
+            "filename": "screenshot.png",
+            "mime": "image/png",
+            "blobPath": "data/blobs/img-1111.png",
+            "pinned": False,
+            "createdAt": 1733000001000,
+        },
+        {
+            "id": "33333333-3333-4333-8333-333333333333",
+            "type": "otp",
+            "content": "Your secret code is 994821",
+            "pinned": False,
+            "createdAt": 1733000002000,
+        },
+    ]
+    (cd_dir / "data" / "clips.json").write_text(json.dumps(initial_clips, indent=2), encoding="utf-8")
+
+    cfg = VaultOSConfig(
+        repo_root=tmp_path,
+        server={"host": "127.0.0.1", "port": 8480, "dev_mode": True, "funnel_path_prefix": "/public/s"},
+        storage={
+            "data_dir": "data",
+            "database_filename": "vaultos_live_clipdrop_test.db",
+            "obsidian_subpath": "storage/ObsidianVault",
+            "clipdrop_live_dir": str(cd_dir),
+            "clipdrop_server_url": "http://127.0.0.1:19998",
+        },
+        watchdog={"fast_interval_seconds": 60, "enable_network_probes": False, "enable_web_terminal": False},
+        lan_radar={"scan_interval_seconds": 120, "broadcast_ip": "127.0.0.1"},
+        netlens={"enable_udp_listener": False, "enable_upstream_network": False},
+    )
+    app = create_app(cfg)
+    app.state.vaultgate.enable_cli_funnel = False
+
+    with TestClient(app) as tc:
+        assert tc.portal is not None
+        tc.portal.call(app.state.lan_radar.stop)
+
+        # Must NOT create duplicate local clipdrop directory
+        assert not (tmp_path / "data" / "clipdrop").exists()
+
+        # ADMIN sees live feed including OTP, plus live bridge metadata
+        r_admin = tc.get("/api/clipdrop/feed")
+        assert r_admin.status_code == 200
+        adata = r_admin.json()
+        assert adata["bridge"]["live_connected"] is True
+        assert adata["bridge"]["mode"] == "live_disk"
+        ids_admin = {c["clip_id"] for c in adata["clips"]}
+        assert "11111111-1111-4111-8111-111111111111" in ids_admin
+        assert "22222222-2222-4222-8222-222222222222" in ids_admin
+        assert "33333333-3333-4333-8333-333333333333" in ids_admin
+
+        # Raw blob endpoint serves live standalone image blob
+        r_raw = tc.get("/api/clipdrop/22222222-2222-4222-8222-222222222222/raw")
+        assert r_raw.status_code == 200
+        assert r_raw.content == png_bytes
+
+        # MEMBER must NOT see OTP clips
+        m_headers = {"X-VaultOS-Dev-Role": "MEMBER", "X-VaultOS-Dev-User": "family@tailnet"}
+        r_mem = tc.get("/api/clipdrop/feed", headers=m_headers)
+        assert r_mem.status_code == 200
+        ids_mem = {c["clip_id"] for c in r_mem.json()["clips"]}
+        assert "11111111-1111-4111-8111-111111111111" in ids_mem
+        assert "33333333-3333-4333-8333-333333333333" not in ids_mem
+
+        # OTP must NOT be persisted in SQLite FTS5
+        r_fts = tc.get("/api/omnibar/search", params={"q": "994821", "mode": "fast"})
+        assert r_fts.status_code == 200
+        assert len(r_fts.json()["results"]) == 0
+
+        # Drop, pin, and delete write directly back to live clips.json
+        r_drop = tc.post("/api/clipdrop/drop", json={"clip_type": "TEXT", "title": "Sync Test", "text_content": "VaultOS live sync"})
+        assert r_drop.status_code == 201
+        new_id = r_drop.json()["clip"]["clip_id"]
+
+        r_pin = tc.patch(f"/api/clipdrop/{new_id}/pin")
+        assert r_pin.status_code == 200
+        assert r_pin.json()["is_pinned"] is True
+
+        disk_after_pin = json.loads((cd_dir / "data" / "clips.json").read_text(encoding="utf-8"))
+        matched = [c for c in disk_after_pin if c["id"] == new_id]
+        assert len(matched) == 1 and matched[0]["pinned"] is True
+
+        r_del = tc.delete(f"/api/clipdrop/{new_id}")
+        assert r_del.status_code == 200
+        disk_after_del = json.loads((cd_dir / "data" / "clips.json").read_text(encoding="utf-8"))
+        assert all(c["id"] != new_id for c in disk_after_del)

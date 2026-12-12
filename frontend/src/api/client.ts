@@ -18,6 +18,9 @@ export interface SpineStatus {
     ram_total_gb: number;
     disk_free_gb: number;
     disk_total_gb: number;
+    telemetry_source?: 'host_server' | 'client_agent' | 'server_fallback';
+    device_hostname?: string;
+    server_hostname?: string;
   };
   sqlite: {
     journal_mode: string;
@@ -152,17 +155,62 @@ export interface HindsightQueueResponse {
   }>;
 }
 
-// Phase 2: MOD-01 Home Vault
+// Home Vault
 export interface VaultEntry {
   name: string;
   relative_path: string;
   is_dir: boolean;
+  is_mount?: boolean;
+  mount_online?: boolean;
+  free_bytes?: number | null;
+  total_bytes?: number | null;
   size_bytes: number;
   mime_type?: string | null;
   sha256_hash?: string | null;
   modified_at: string;
   file_id?: string | null;
   is_duplicate?: boolean;
+}
+
+export interface VaultBridgeStatus {
+  live_mode: boolean;
+  mounts: Array<{ name: string; online: boolean; path?: string; free_bytes?: number | null; total_bytes?: number | null }>;
+  server_url: string | null;
+  local_port_3000_online: boolean;
+  admin_port?: number | null;
+}
+
+export interface VaultTrashItem {
+  id: string;
+  root: string;
+  name: string;
+  original_rel_path: string;
+  relative_path: string;
+  is_dir: boolean;
+  size_bytes: number;
+  deleted_at: string;
+}
+
+export interface VaultPin {
+  relative_path: string;
+  label: string;
+}
+
+export interface VaultSearchHit {
+  name: string;
+  relative_path: string;
+  root: string;
+  is_dir: boolean;
+  size_bytes: number;
+  modified_at: string;
+}
+
+export interface VaultTextFile {
+  relative_path: string;
+  name: string;
+  content: string;
+  size_bytes: number;
+  mtime_ms: number;
 }
 
 export interface VaultListResponse {
@@ -180,7 +228,15 @@ export interface MagicFolderStatus {
   last_scan_at: string | null;
 }
 
-// Phase 2: MOD-02 ClipDrop
+// ClipDrop
+export interface ClipBridgeStatus {
+  live_connected: boolean;
+  mode: 'live_api' | 'live_disk' | 'live_offline' | 'internal_sqlite';
+  live_dir: string | null;
+  server_url: string | null;
+  server_online: boolean;
+}
+
 export interface ClipItem {
   clip_id: string;
   clip_type: 'TEXT' | 'CODE' | 'URL' | 'IMAGE' | 'FILE' | 'AUDIO';
@@ -190,9 +246,13 @@ export interface ClipItem {
   mime_type: string | null;
   size_bytes: number;
   content_hash: string;
+  otp_code?: string | null;
+  detected_url?: string | null;
+  is_otp?: boolean;
   source_node: string;
-  is_pinned: number;
-  is_clipboard_auto: number;
+  is_pinned: number | boolean;
+  is_clipboard_auto: number | boolean;
+  has_file?: boolean;
   created_at: string;
   expires_at: string | null;
 }
@@ -281,6 +341,11 @@ export interface WatchdogVitals {
   lan_gateway_ping_ms: number | null;
   isp_wan_ping_ms: number | null;
   web_terminal_enabled: boolean;
+  telemetry_source?: 'host_server' | 'client_agent' | 'server_fallback';
+  device_hostname?: string;
+  server_hostname?: string;
+  device_os?: string;
+  client_agent_online?: boolean;
   top_processes?: Array<{ pid: number; name: string; cpu_percent: number; memory_percent: number }>;
 }
 
@@ -429,11 +494,20 @@ export interface VaultTunnelRuntime {
   container_url: string | null;
 }
 
+let _rolePreviewOverride: 'MEMBER' | null = null;
+
+export function setRolePreviewOverride(role: 'MEMBER' | null): void {
+  _rolePreviewOverride = role;
+}
+
 async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const isFormData = typeof FormData !== 'undefined' && init?.body instanceof FormData;
   const headers: Record<string, string> = isFormData
     ? { ...((init?.headers as Record<string, string>) ?? {}) }
     : { 'Content-Type': 'application/json', ...((init?.headers as Record<string, string>) ?? {}) };
+  if (_rolePreviewOverride) {
+    headers['X-VaultOS-Dev-Role'] = _rolePreviewOverride;
+  }
 
   const res = await fetch(url, {
     ...init,
@@ -513,55 +587,207 @@ export const api = {
   },
 
   // MOD-01 Home Vault
-  listVault: (path = '') =>
-    apiFetch<VaultListResponse>(`/api/vault/list?path=${encodeURIComponent(path)}`),
+  listVault: (path = '', sort = 'name', dir: 'asc' | 'desc' = 'asc') =>
+    apiFetch<VaultListResponse>(
+      `/api/vault/list?path=${encodeURIComponent(path)}&sort=${encodeURIComponent(sort)}&dir=${encodeURIComponent(dir)}`
+    ),
   mkdirVault: (path: string) =>
     apiFetch<{ created: boolean; relative_path: string }>('/api/vault/mkdir', {
       method: 'POST',
       body: JSON.stringify({ path }),
     }),
-  uploadVaultFile: (file: File, path = '') => {
-    const fd = new FormData();
-    fd.append('file', file);
-    fd.append('path', path);
-    return apiFetch<{ completed: boolean; file: Record<string, unknown> }>('/api/vault/upload', {
+  renameVaultEntry: (path: string, newName: string) =>
+    apiFetch<{ renamed: boolean; old_path: string; new_path: string; name: string }>('/api/vault/rename', {
       method: 'POST',
-      body: fd,
-    });
+      body: JSON.stringify({ path, new_name: newName }),
+    }),
+  moveVaultEntries: (paths: string[], destDir: string) =>
+    apiFetch<{ moved: Array<{ from_path: string; to_path: string }>; count: number }>('/api/vault/move', {
+      method: 'POST',
+      body: JSON.stringify({ paths, dest_dir: destDir }),
+    }),
+  deleteVaultBatch: (paths: string[]) =>
+    apiFetch<{ deleted: Array<Record<string, unknown>>; errors: Array<{ path: string; error: string }> }>(
+      '/api/vault/delete-batch',
+      { method: 'POST', body: JSON.stringify({ paths }) }
+    ),
+  uploadVaultFile: async (
+    file: File,
+    path = '',
+    onProgress?: (pct: number) => void
+  ): Promise<{ completed: boolean; file?: Record<string, unknown> }> => {
+    const CHUNK_SIZE = 8 * 1024 * 1024;
+    if (file.size <= CHUNK_SIZE) {
+      const fd = new FormData();
+      fd.append('file', file);
+      fd.append('path', path);
+      const res = await apiFetch<{ completed: boolean; file: Record<string, unknown> }>('/api/vault/upload', {
+        method: 'POST',
+        body: fd,
+      });
+      onProgress?.(100);
+      return res;
+    }
+    const uploadId = `u_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
+    let lastRes: { completed: boolean; file?: Record<string, unknown> } = { completed: false };
+    for (let idx = 0; idx < totalChunks; idx += 1) {
+      const slice = file.slice(idx * CHUNK_SIZE, Math.min(file.size, (idx + 1) * CHUNK_SIZE));
+      const fd = new FormData();
+      fd.append('file', slice, file.name);
+      fd.append('path', path);
+      fd.append('upload_id', uploadId);
+      fd.append('chunk_index', String(idx));
+      fd.append('total_chunks', String(totalChunks));
+      lastRes = await apiFetch<{ completed: boolean; file?: Record<string, unknown> }>('/api/vault/upload', {
+        method: 'POST',
+        body: fd,
+      });
+      onProgress?.(Math.round(((idx + 1) / totalChunks) * 100));
+    }
+    return lastRes;
   },
+  downloadVaultZip: async (paths: string[]) => {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (_rolePreviewOverride) {
+      headers['X-VaultOS-Dev-Role'] = _rolePreviewOverride;
+    }
+    const res = await fetch('/api/vault/zip', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ paths }),
+    });
+    if (!res.ok) {
+      let detail = `HTTP ${res.status}`;
+      try {
+        const body = await res.json();
+        if (body && typeof body.detail === 'string') detail = body.detail;
+      } catch {
+        // ignore
+      }
+      throw new Error(detail);
+    }
+    const blob = await res.blob();
+    const disp = res.headers.get('content-disposition') || '';
+    const match = disp.match(/filename="?([^";]+)"?/i);
+    const filename = match ? match[1] : 'homevault-selection.zip';
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  },
+  readVaultText: (path: string) =>
+    apiFetch<VaultTextFile>(`/api/vault/text?path=${encodeURIComponent(path)}`),
+  saveVaultText: (path: string, content: string, expectedMtimeMs: number | null) =>
+    apiFetch<{ saved: boolean; relative_path: string; name: string; size_bytes: number; mtime_ms: number }>(
+      '/api/vault/text',
+      {
+        method: 'PUT',
+        body: JSON.stringify({ path, content, expected_mtime_ms: expectedMtimeMs }),
+      }
+    ),
   deleteVaultFile: (path: string) =>
     apiFetch<{ deleted: boolean; relative_path: string }>(
       `/api/vault/file?path=${encodeURIComponent(path)}`,
       { method: 'DELETE' }
     ),
-  getMagicStatus: () => apiFetch<MagicFolderStatus>('/api/vault/magic-status'),
-
-  // MOD-02 ClipDrop
-  getClipFeed: (filterType = 'all', limit = 60) =>
-    apiFetch<{ clips: ClipItem[]; count: number }>(
-      `/api/clipdrop/feed?type=${encodeURIComponent(filterType)}&limit=${limit}`
+  listVaultTrash: (root?: string) =>
+    apiFetch<{ items: VaultTrashItem[]; count: number }>(
+      root ? `/api/vault/trash?root=${encodeURIComponent(root)}` : '/api/vault/trash'
     ),
+  restoreVaultTrash: (root: string, id: string) =>
+    apiFetch<{ restored: boolean; root: string; restored_path: string }>('/api/vault/trash/restore', {
+      method: 'POST',
+      body: JSON.stringify({ root, id }),
+    }),
+  deleteVaultTrashItem: (root: string, id: string) =>
+    apiFetch<{ deleted: boolean }>(
+      `/api/vault/trash/item?root=${encodeURIComponent(root)}&id=${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    ),
+  emptyVaultTrash: (root?: string) =>
+    apiFetch<{ emptied: boolean; removed_count: number }>(
+      root ? `/api/vault/trash/empty?root=${encodeURIComponent(root)}` : '/api/vault/trash/empty',
+      { method: 'DELETE' }
+    ),
+  searchVaultFiles: (q: string, limit = 100) =>
+    apiFetch<{ query: string; results: VaultSearchHit[]; count: number }>(
+      `/api/vault/search?q=${encodeURIComponent(q)}&limit=${limit}`
+    ),
+  listVaultPins: () => apiFetch<{ pins: VaultPin[] }>('/api/vault/pins'),
+  addVaultPin: (path: string) =>
+    apiFetch<{ pins: VaultPin[] }>('/api/vault/pins', {
+      method: 'POST',
+      body: JSON.stringify({ path }),
+    }),
+  removeVaultPin: (path: string) =>
+    apiFetch<{ pins: VaultPin[] }>(`/api/vault/pins?path=${encodeURIComponent(path)}`, {
+      method: 'DELETE',
+    }),
+  getMagicStatus: () => apiFetch<MagicFolderStatus>('/api/vault/magic-status'),
+  getVaultBridgeStatus: () => apiFetch<VaultBridgeStatus>('/api/vault/bridge-status'),
+
+  // ClipDrop
+  getClipFeed: (filterType = 'all', limit = 60, q = '', pinnedOnly = false) => {
+    const params = new URLSearchParams({
+      type: filterType,
+      limit: String(limit),
+    });
+    if (q.trim()) params.set('q', q.trim());
+    if (pinnedOnly) params.set('pinned', 'true');
+    return apiFetch<{ clips: ClipItem[]; count: number; bridge?: ClipBridgeStatus }>(
+      `/api/clipdrop/feed?${params.toString()}`
+    );
+  },
+  getClipLatest: (type = 'all') =>
+    apiFetch<{ clip: ClipItem }>(`/api/clipdrop/latest?type=${encodeURIComponent(type)}`),
   dropTextClip: (payload: {
-    clip_type: 'TEXT' | 'CODE' | 'URL';
+    clip_type: 'AUTO' | 'TEXT' | 'CODE' | 'URL' | 'OTP';
     title?: string;
     text_content: string;
     auto_pipeline?: boolean;
+    ttl_seconds?: number | null;
+    pinned?: boolean;
   }) =>
     apiFetch<{ clip: ClipItem }>('/api/clipdrop/drop', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  dropFileClip: (file: File, opts?: { clip_type?: string; title?: string; auto_pipeline?: boolean }) => {
+  dropFileClip: (
+    file: File,
+    opts?: { clip_type?: string; title?: string; auto_pipeline?: boolean; ttl_seconds?: number | null; pinned?: boolean }
+  ) => {
     const fd = new FormData();
     fd.append('file', file);
     if (opts?.clip_type) fd.append('clip_type', opts.clip_type);
     if (opts?.title) fd.append('title', opts.title);
     if (opts?.auto_pipeline) fd.append('auto_pipeline', 'true');
+    if (opts?.ttl_seconds !== undefined && opts?.ttl_seconds !== null) {
+      fd.append('ttl_seconds', String(opts.ttl_seconds));
+    }
+    if (opts?.pinned) fd.append('pinned', 'true');
     return apiFetch<{ clip: ClipItem }>('/api/clipdrop/drop-file', {
       method: 'POST',
       body: fd,
     });
   },
+  updateClip: (
+    clipId: string,
+    payload: { title?: string; pinned?: boolean; ttl_seconds?: number | null; clear_expiry?: boolean }
+  ) =>
+    apiFetch<{ clip: ClipItem }>(`/api/clipdrop/${encodeURIComponent(clipId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  clearClips: (all = false) =>
+    apiFetch<{ cleared: boolean; removed_count: number; remaining_count: number }>(
+      `/api/clipdrop/clear?all=${all ? 'true' : 'false'}`,
+      { method: 'DELETE' }
+    ),
   pinClip: (clipId: string) =>
     apiFetch<{ clip_id: string; is_pinned: boolean }>(`/api/clipdrop/${encodeURIComponent(clipId)}/pin`, {
       method: 'PATCH',
@@ -648,7 +874,10 @@ export const api = {
     }),
 
   // MOD-05 Watchdog
-  getWatchdogVitals: () => apiFetch<WatchdogVitals>('/api/watchdog/vitals'),
+  getWatchdogVitals: (scope?: 'auto' | 'device' | 'server') => {
+    const qs = scope ? `?scope=${encodeURIComponent(scope)}` : '';
+    return apiFetch<WatchdogVitals>(`/api/watchdog/vitals${qs}`);
+  },
   setWatchdogPowerMode: (payload: {
     power_source: 'AC_MAINS' | 'BATTERY_UPS' | 'AUTO';
     battery_percent?: number | null;

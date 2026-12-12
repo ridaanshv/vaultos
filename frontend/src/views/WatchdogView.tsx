@@ -19,6 +19,8 @@ interface TermLine {
 
 export const WatchdogView: React.FC<WatchdogViewProps> = ({ isAdmin, onDataMutated }) => {
   const [vitals, setVitals] = useState<WatchdogVitals | null>(null);
+  const [scope, setScope] = useState<'auto' | 'server'>('auto');
+  const [browserDeviceInfo, setBrowserDeviceInfo] = useState<string | null>(null);
   const [backups, setBackups] = useState<BackupArchiveItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -40,29 +42,63 @@ export const WatchdogView: React.FC<WatchdogViewProps> = ({ isAdmin, onDataMutat
     setTermLines((prev) => [...prev.slice(-120), { id, kind, text }]);
   };
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
-    setError(null);
+  const loadAll = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+      setError(null);
+    }
     try {
-      const v = await api.getWatchdogVitals();
+      const v = await api.getWatchdogVitals(scope);
       setVitals(v);
       if (isAdmin) {
         const b = await api.listBackups();
         setBackups(b.backups);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load Watchdog vitals.');
+      if (!silent) {
+        setError(err instanceof Error ? err.message : 'Unable to load Watchdog vitals.');
+      }
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
-  }, [isAdmin]);
+  }, [isAdmin, scope]);
 
   useEffect(() => {
     void loadAll();
+    const timer = window.setInterval(() => {
+      void loadAll(true);
+    }, 5000);
     return () => {
+      window.clearInterval(timer);
       wsRef.current?.close();
     };
   }, [loadAll]);
+
+  useEffect(() => {
+    const nav = navigator as Navigator & {
+      deviceMemory?: number;
+      getBattery?: () => Promise<{ level: number; charging: boolean }>;
+    };
+    const parts: string[] = [];
+    if (nav.platform) parts.push(`Platform: ${nav.platform}`);
+    if (nav.hardwareConcurrency) parts.push(`${nav.hardwareConcurrency} logical cores`);
+    if (nav.deviceMemory) parts.push(`~${nav.deviceMemory} GB RAM tier`);
+    if (typeof nav.getBattery === 'function') {
+      nav
+        .getBattery()
+        .then((bat) => {
+          const pct = Math.round(bat.level * 100);
+          setBrowserDeviceInfo([...parts, `Battery: ${pct}% (${bat.charging ? 'AC' : 'Battery'})`].join(' | '));
+        })
+        .catch(() => {
+          if (parts.length) setBrowserDeviceInfo(parts.join(' | '));
+        });
+    } else if (parts.length) {
+      setBrowserDeviceInfo(parts.join(' | '));
+    }
+  }, []);
 
   const handlePowerMode = async (mode: 'AC_MAINS' | 'BATTERY_UPS' | 'AUTO', battPct?: number) => {
     setBusy(true);
@@ -144,19 +180,83 @@ export const WatchdogView: React.FC<WatchdogViewProps> = ({ isAdmin, onDataMutat
     setTermInput('');
   };
 
+  const agentOrigin = typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:8480';
+  const agentInstallCmd = `irm "${agentOrigin}/api/watchdog/agent-script" -OutFile "$env:TEMP\\vaultos-agent.ps1"; powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\\vaultos-agent.ps1" -VaultOSUrl "${agentOrigin}"`;
+
   return (
     <>
       <div className="page-header">
         <div>
-          <h1 className="page-title">Watchdog Blackbox (MOD-05)</h1>
+          <h1 className="page-title">Watchdog Blackbox</h1>
           <p className="page-subtitle">
             Hardware vitals, SMART disk status, UPS power-cut throttling, SPINE-05 encrypted cold backups, and ADMIN WebSocket shell.
           </p>
         </div>
-        <button type="button" className="btn" onClick={() => void loadAll()}>
-          <RefreshIcon size={15} /> Refresh
-        </button>
+        <div className="btn-row">
+          {vitals && vitals.telemetry_source !== 'host_server' && (
+            <button
+              type="button"
+              className="btn"
+              onClick={() => setScope((prev) => (prev === 'server' ? 'auto' : 'server'))}
+            >
+              {scope === 'server' ? 'View This Device' : 'View Host Server'}
+            </button>
+          )}
+          <button type="button" className="btn" onClick={() => void loadAll()}>
+            <RefreshIcon size={15} /> Refresh
+          </button>
+        </div>
       </div>
+
+      {vitals && (
+        <div className="notice-bar" role="status" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+          <div>
+            {vitals.telemetry_source === 'client_agent' ? (
+              <>
+                <strong>Live Device Telemetry:</strong>{' '}
+                <span className="mono">{vitals.device_hostname}</span>{' '}
+                {vitals.device_os ? `(${vitals.device_os})` : ''}
+              </>
+            ) : vitals.telemetry_source === 'server_fallback' ? (
+              <>
+                <strong>Server Fallback ({vitals.server_hostname || 'Host'}):</strong>{' '}
+                No live client agent detected for <span className="mono">{vitals.device_hostname}</span>.
+                {browserDeviceInfo && (
+                  <div className="panel-meta mono" style={{ marginTop: 4 }}>
+                    Browser detected: {browserDeviceInfo}
+                  </div>
+                )}
+                <div className="panel-meta" style={{ marginTop: 6 }}>
+                  Run on this Windows device to stream full CPU, RAM, disk, battery &amp; processes:{' '}
+                  <a href="/api/watchdog/agent-script" download="device_telemetry_agent.ps1">
+                    Download agent script
+                  </a>
+                </div>
+                <input
+                  className="input mono"
+                  readOnly
+                  aria-label="Client telemetry agent PowerShell command"
+                  value={agentInstallCmd}
+                  onFocus={(e) => e.currentTarget.select()}
+                  style={{ marginTop: 6, fontSize: '0.78rem' }}
+                />
+              </>
+            ) : (
+              <>
+                <strong>Host Server Telemetry:</strong>{' '}
+                <span className="mono">{vitals.server_hostname || vitals.device_hostname || 'Host'}</span>
+              </>
+            )}
+          </div>
+          <span className={`tag-box ${vitals.telemetry_source === 'client_agent' ? 'tag-ok' : 'tag-accent'}`}>
+            {vitals.telemetry_source === 'client_agent'
+              ? 'CLIENT AGENT'
+              : vitals.telemetry_source === 'server_fallback'
+                ? 'SERVER FALLBACK'
+                : 'HOST SERVER'}
+          </span>
+        </div>
+      )}
 
       {notice && (
         <div className="notice-bar" role="status">

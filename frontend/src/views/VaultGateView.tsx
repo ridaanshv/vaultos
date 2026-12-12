@@ -79,7 +79,7 @@ export const VaultGateView: React.FC<VaultGateViewProps> = ({ isAdmin, onDataMut
   if (!isAdmin) {
     return (
       <section className="panel">
-        <h1 className="page-title">VaultGate Funnel Airlock (MOD-11)</h1>
+        <h1 className="page-title">VaultGate Funnel Airlock</h1>
         <div className="state-box state-error" style={{ marginTop: 12 }}>
           ADMIN role is required to manage Tailscale Funnel shares and emergency teardown.
         </div>
@@ -91,7 +91,7 @@ export const VaultGateView: React.FC<VaultGateViewProps> = ({ isAdmin, onDataMut
     <>
       <div className="page-header">
         <div>
-          <h1 className="page-title">VaultGate Funnel Airlock (MOD-11)</h1>
+          <h1 className="page-title">VaultGate Funnel Airlock</h1>
           <p className="page-subtitle">
             Ephemeral 22-character Base62 links jailed strictly to <code className="mono">/public/s/&lt;token&gt;</code> with mandatory TTL, burn limits, scrypt PIN lockout, EXIF scrubbing, and Reverse DropBox uploads.
           </p>

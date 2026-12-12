@@ -30,7 +30,7 @@ export const DocForgeView: React.FC<DocForgeViewProps> = ({ isAdmin, onDataMutat
   // PDF Studio inputs
   const [pdfOp, setPdfOp] = useState<'PDF_MERGE' | 'PDF_SPLIT' | 'PDF_COMPRESS'>('PDF_MERGE');
   const [pdfPaths, setPdfPaths] = useState('');
-  const [pdfPages, setPdfPages] = useState('1-2');
+  const [pdfPages, setPdfPages] = useState('');
 
   // LinkRot input
   const [archiveUrl, setArchiveUrl] = useState('');
@@ -141,7 +141,7 @@ export const DocForgeView: React.FC<DocForgeViewProps> = ({ isAdmin, onDataMutat
   if (!isAdmin) {
     return (
       <section className="panel">
-        <h1 className="page-title">DocForge Workstation (MOD-03)</h1>
+        <h1 className="page-title">DocForge Workstation</h1>
         <div className="state-box state-error" style={{ marginTop: 12 }}>
           ADMIN role is required to operate DocForge workers and view the private expense ledger.
         </div>
@@ -153,7 +153,7 @@ export const DocForgeView: React.FC<DocForgeViewProps> = ({ isAdmin, onDataMutat
     <>
       <div className="page-header">
         <div>
-          <h1 className="page-title">DocForge Workstation (MOD-03)</h1>
+          <h1 className="page-title">DocForge Workstation</h1>
           <p className="page-subtitle">
             Local async processing queue for Windows WinRT OCR, PDF merge/split/compress, EXIF scrubbing, SSRF-guarded LinkRot archiving, and SnapReceipt expense ledger.
           </p>

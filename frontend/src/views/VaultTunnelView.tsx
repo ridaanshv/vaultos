@@ -27,7 +27,7 @@ export const VaultTunnelView: React.FC<VaultTunnelViewProps> = ({
   const [activeSession, setActiveSession] = useState<VaultTunnelSessionDetail | null>(null);
   const [viewerTab, setViewerTab] = useState<ViewerTab>('preview');
 
-  const [urlInput, setUrlInput] = useState('https://example.com');
+  const [urlInput, setUrlInput] = useState('');
   const [downloadUrl, setDownloadUrl] = useState('');
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -184,7 +184,7 @@ export const VaultTunnelView: React.FC<VaultTunnelViewProps> = ({
   if (!isAdmin) {
     return (
       <section className="panel">
-        <h1 className="page-title">VaultTunnel Browser (MOD-08)</h1>
+        <h1 className="page-title">VaultTunnel Browser</h1>
         <div className="state-box state-error" style={{ marginTop: 12 }}>
           ADMIN role is required to launch sandboxed VaultTunnel browsing sessions.
         </div>
@@ -196,7 +196,7 @@ export const VaultTunnelView: React.FC<VaultTunnelViewProps> = ({
     <>
       <div className="page-header">
         <div>
-          <h1 className="page-title">VaultTunnel Browser (MOD-08)</h1>
+          <h1 className="page-title">VaultTunnel Browser</h1>
           <p className="page-subtitle">
             Ephemeral RAM remote browser routed through NetLens DNS filtering and SSRF protection, with 1-click Obsidian clipping.
           </p>

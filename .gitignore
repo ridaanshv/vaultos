@@ -26,3 +26,8 @@ npm-debug.log*
 # OS / Editor
 .DS_Store
 Thumbs.db
+
+# Local machine config & build/doc artifacts
+config/vaultos.yaml
+handoff.pdf
+*.tsbuildinfo

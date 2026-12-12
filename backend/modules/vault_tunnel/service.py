@@ -23,9 +23,10 @@ from modules.netlens.service import NetLensService
 
 _DANGEROUS_DOWNLOAD_EXTS = frozenset(
     {
-        ".exe", ".dll", ".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".js", ".jse",
-        ".mjs", ".msi", ".msp", ".scr", ".com", ".hta", ".jar", ".sh", ".reg",
-        ".pif", ".cpl", ".wsf", ".wsh",
+        ".exe", ".dll", ".bat", ".cmd", ".ps1", ".psm1", ".vbs", ".vbe", ".js", ".jse",
+        ".mjs", ".msi", ".msp", ".msix", ".appx", ".appinstaller", ".application",
+        ".scr", ".com", ".hta", ".jar", ".sh", ".reg", ".pif", ".cpl", ".ws", ".wsf",
+        ".wsh", ".lnk", ".iso", ".img", ".msc", ".scf", ".url", ".pyw", ".xll",
     }
 )
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
@@ -428,7 +429,9 @@ class VaultTunnelService:
         data_bytes = bytes(raw_bytes)
         dest = await asyncio.to_thread(_write_exclusive_download, downloads_dir, filename, data_bytes)
         sha256 = hashlib.sha256(data_bytes).hexdigest()
-        rel_path = dest.relative_to(self.config.home_vault_path.resolve()).as_posix()
+        inner_rel = dest.relative_to(self.config.home_vault_path.resolve()).as_posix()
+        mount_prefix = self.config.primary_vault_mount_name
+        rel_path = f"{mount_prefix}/{inner_rel}" if mount_prefix else inner_rel
         now = now_ist_iso()
         file_id = f"vf_{ULID()}"
 

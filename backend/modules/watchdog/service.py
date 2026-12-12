@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import shutil
+import socket
 import time
 from typing import Any
 
@@ -12,6 +13,8 @@ import psutil
 from core.config import VaultOSConfig, now_ist_iso
 from core.database import DatabaseManager
 from core.event_bus import EventBus, SystemEvent
+
+DEVICE_TELEMETRY_TTL_SECONDS = 45.0
 
 
 async def _probe_tcp_ms(host: str, port: int = 53, timeout: float = 0.8) -> float | None:
@@ -60,6 +63,8 @@ class WatchdogService:
         self._last_deep_check: float = 0.0
         self._task: asyncio.Task | None = None
         self._stop_event = asyncio.Event()
+        self._device_telemetry: dict[str, dict[str, Any]] = {}
+        self._device_alias_index: dict[str, str] = {}
 
     def start(self) -> None:
         if self._task is None or self._task.done():
@@ -417,3 +422,188 @@ class WatchdogService:
                 (limit,),
             )
             return [dict(r) for r in await cur.fetchall()]
+
+    def _prune_stale_device_telemetry(self) -> None:
+        cutoff = time.monotonic() - (DEVICE_TELEMETRY_TTL_SECONDS * 4.0)
+        stale_keys = [
+            key
+            for key, snap in self._device_telemetry.items()
+            if float(snap.get("received_mono", 0.0)) < cutoff
+        ]
+        for key in stale_keys:
+            self._device_telemetry.pop(key, None)
+        if stale_keys:
+            stale_set = set(stale_keys)
+            self._device_alias_index = {
+                alias: target
+                for alias, target in self._device_alias_index.items()
+                if target not in stale_set
+            }
+
+    def ingest_device_telemetry(self, identity: Any, payload: dict[str, Any]) -> dict[str, Any]:
+        self._prune_stale_device_telemetry()
+        node_key = str(getattr(identity, "node_id", "") or "").strip() or str(getattr(identity, "tailscale_ip", "unknown"))
+        ts_ip = str(getattr(identity, "tailscale_ip", "") or "").strip()
+        hostname = str(getattr(identity, "hostname", "") or ts_ip or node_key).strip()
+        device_name = str(payload.get("device_name") or hostname).strip() or hostname
+        smart_healthy = payload.get("disk_smart_healthy")
+        smart_status = payload.get("disk_smart_status")
+        if not smart_status:
+            smart_status = "HEALTHY" if smart_healthy is True else ("UNHEALTHY" if smart_healthy is False else "UNKNOWN")
+
+        procs_raw = payload.get("top_processes") or []
+        top_processes = [
+            {
+                "pid": int(p.get("pid", 0)),
+                "name": str(p.get("name") or "unknown")[:48],
+                "cpu_percent": round(float(p.get("cpu_percent") or 0.0), 1),
+                "memory_percent": round(float(p.get("memory_percent") or 0.0), 1),
+            }
+            for p in procs_raw[:8]
+            if isinstance(p, dict)
+        ]
+
+        power_source = str(payload.get("power_source") or "AC_MAINS").upper()
+        if power_source not in {"AC_MAINS", "BATTERY_UPS", "UNKNOWN"}:
+            power_source = "UNKNOWN"
+
+        snapshot: dict[str, Any] = {
+            "received_mono": time.monotonic(),
+            "timestamp": now_ist_iso(),
+            "node_id": node_key,
+            "tailscale_ip": ts_ip,
+            "hostname": hostname,
+            "device_name": device_name,
+            "os": str(payload.get("os") or "Unknown OS")[:80],
+            "cpu_percent": round(float(payload.get("cpu_percent") or 0.0), 1),
+            "cpu_per_core": [round(float(x), 1) for x in (payload.get("cpu_per_core") or [])[:128]],
+            "cpu_temp_celsius": (
+                round(float(payload["cpu_temp_celsius"]), 1)
+                if payload.get("cpu_temp_celsius") is not None
+                else None
+            ),
+            "ram_used_percent": round(float(payload.get("ram_used_percent") or 0.0), 1),
+            "ram_total_gb": round(float(payload.get("ram_total_gb") or 0.0), 1),
+            "swap_used_percent": round(float(payload.get("swap_used_percent") or 0.0), 1),
+            "disk_vault_free_gb": round(float(payload.get("disk_vault_free_gb") or 0.0), 1),
+            "disk_vault_total_gb": round(float(payload.get("disk_vault_total_gb") or 0.0), 1),
+            "disk_label": str(payload.get("disk_label") or "System Drive")[:48],
+            "disk_smart_healthy": smart_healthy if isinstance(smart_healthy, bool) else None,
+            "disk_smart_status": str(smart_status),
+            "disk_smart_summary": str(payload.get("disk_smart_summary") or "Client disk telemetry")[:120],
+            "power_source": power_source,
+            "battery_percent": (
+                round(float(payload["battery_percent"]), 1)
+                if payload.get("battery_percent") is not None
+                else None
+            ),
+            "lan_gateway_ping_ms": (
+                round(float(payload["lan_gateway_ping_ms"]), 2)
+                if payload.get("lan_gateway_ping_ms") is not None
+                else None
+            ),
+            "isp_wan_ping_ms": (
+                round(float(payload["isp_wan_ping_ms"]), 2)
+                if payload.get("isp_wan_ping_ms") is not None
+                else None
+            ),
+            "top_processes": top_processes,
+        }
+        self._device_telemetry[node_key] = snapshot
+        if ts_ip:
+            self._device_alias_index[f"ip:{ts_ip}"] = node_key
+        if hostname:
+            self._device_alias_index[f"host:{hostname.lower()}"] = node_key
+        if device_name:
+            self._device_alias_index[f"host:{device_name.lower()}"] = node_key
+        return snapshot
+
+    def get_fresh_device_telemetry(self, identity: Any) -> dict[str, Any] | None:
+        node_key = str(getattr(identity, "node_id", "") or "").strip()
+        ts_ip = str(getattr(identity, "tailscale_ip", "") or "").strip()
+        hostname = str(getattr(identity, "hostname", "") or "").strip().lower()
+
+        snap = self._device_telemetry.get(node_key)
+        if snap is None and ts_ip:
+            mapped = self._device_alias_index.get(f"ip:{ts_ip}")
+            if mapped:
+                snap = self._device_telemetry.get(mapped)
+        if snap is None and hostname:
+            mapped = self._device_alias_index.get(f"host:{hostname}")
+            if mapped:
+                snap = self._device_telemetry.get(mapped)
+        if snap is None:
+            return None
+        if (time.monotonic() - float(snap.get("received_mono", 0.0))) > DEVICE_TELEMETRY_TTL_SECONDS:
+            return None
+        return snap
+
+    @staticmethod
+    def is_host_identity(identity: Any, self_node: dict[str, str] | None) -> bool:
+        source = str(getattr(identity, "source", "") or "")
+        if source in {"tailscale_status_self", "loopback_fallback", "dev_role_override"}:
+            return True
+        if not self_node:
+            return False
+        id_node = str(getattr(identity, "node_id", "") or "")
+        id_ip = str(getattr(identity, "tailscale_ip", "") or "")
+        id_host = str(getattr(identity, "hostname", "") or "").lower()
+        self_id = str(self_node.get("node_id") or "")
+        self_ip = str(self_node.get("tailscale_ip") or "")
+        self_host = str(self_node.get("hostname") or "").lower()
+        if self_id and id_node == self_id:
+            return True
+        if self_ip and id_ip == self_ip:
+            return True
+        if self_host and id_host == self_host:
+            return True
+        return False
+
+    async def collect_vitals_for_identity(
+        self,
+        identity: Any,
+        self_node: dict[str, str] | None,
+        include_admin_details: bool = True,
+        scope: str = "auto",
+    ) -> dict[str, Any]:
+        server_hostname = str((self_node or {}).get("hostname") or socket.gethostname())
+        is_host = self.is_host_identity(identity, self_node)
+        snap = self.get_fresh_device_telemetry(identity)
+
+        if scope != "server" and not is_host and snap is not None:
+            out: dict[str, Any] = {
+                "timestamp": snap["timestamp"],
+                "cpu_percent": snap["cpu_percent"],
+                "cpu_per_core": snap["cpu_per_core"],
+                "cpu_temp_celsius": snap["cpu_temp_celsius"],
+                "ram_used_percent": snap["ram_used_percent"],
+                "ram_total_gb": snap["ram_total_gb"],
+                "swap_used_percent": snap["swap_used_percent"],
+                "disk_vault_free_gb": snap["disk_vault_free_gb"],
+                "disk_vault_total_gb": snap["disk_vault_total_gb"],
+                "disk_smart_healthy": snap["disk_smart_healthy"],
+                "disk_smart_status": snap["disk_smart_status"],
+                "disk_smart_summary": snap["disk_smart_summary"],
+                "power_source": snap["power_source"],
+                "battery_percent": snap["battery_percent"],
+                "power_saver_lockdown": self.current_power_source == "BATTERY_UPS",
+                "simulated_power_override": self.simulated_power_source is not None,
+                "lan_gateway_ping_ms": snap["lan_gateway_ping_ms"],
+                "isp_wan_ping_ms": snap["isp_wan_ping_ms"],
+                "web_terminal_enabled": self.config.watchdog.enable_web_terminal,
+                "telemetry_source": "client_agent",
+                "device_hostname": snap["device_name"],
+                "server_hostname": server_hostname,
+                "device_os": snap["os"],
+                "client_agent_online": True,
+            }
+            if include_admin_details:
+                out["top_processes"] = snap["top_processes"]
+            return out
+
+        out = await self.collect_vitals(include_admin_details=include_admin_details)
+        out["telemetry_source"] = "host_server" if (is_host or scope == "server") else "server_fallback"
+        out["device_hostname"] = server_hostname if (is_host or scope == "server") else str(getattr(identity, "hostname", server_hostname))
+        out["server_hostname"] = server_hostname
+        out["client_agent_online"] = bool(snap is not None) if not is_host else False
+        return out

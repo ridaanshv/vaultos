@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import os
 from pathlib import Path
 
 import psutil
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from core.backup_daemon import BackupDaemon
@@ -15,7 +16,7 @@ from core.event_bus import EventBus, SystemEvent
 from core.hindsight_client import HindsightClient
 from core.memory_router import MemoryRouter
 from core.notifier import NotifierService
-from core.tailscale_auth import TailscaleWhoIsMiddleware, TailscaleWhoIsResolver
+from core.tailscale_auth import Identity, TailscaleWhoIsMiddleware, TailscaleWhoIsResolver, require_tailnet
 from modules.clipdrop.router import router as clipdrop_router
 from modules.clipdrop.service import ClipDropService
 from modules.deaddrop.router import router as deaddrop_router
@@ -24,6 +25,7 @@ from modules.devbridge.router import router as devbridge_router
 from modules.devbridge.service import DevBridgeService
 from modules.docforge.router import router as docforge_router
 from modules.docforge.worker import DocForgeWorker
+from modules.home_vault.admin_server import HomeVaultAdminRunner
 from modules.home_vault.magic_watcher import MagicFolderWatcher
 from modules.home_vault.router import router as home_vault_router
 from modules.home_vault.service import HomeVaultService
@@ -56,6 +58,7 @@ def create_app(config: VaultOSConfig | None = None) -> FastAPI:
 
     docforge_worker = DocForgeWorker(cfg, db, memory_router, event_bus)
     home_vault = HomeVaultService(cfg, db, event_bus)
+    home_vault_admin_runner = HomeVaultAdminRunner(cfg, home_vault, event_bus)
     magic_watcher = MagicFolderWatcher(cfg, memory_router, event_bus)
     vaultgate = VaultGateService(cfg, db, event_bus)
     clipdrop = ClipDropService(cfg, db, event_bus, vaultgate)
@@ -114,9 +117,12 @@ def create_app(config: VaultOSConfig | None = None) -> FastAPI:
         hindsight.start_worker()
         docforge_worker.start()
         magic_watcher.start()
+        clipdrop.start_sweeper()
         vaultgate.start_sweeper()
         watchdog.start()
         lan_radar.start()
+        if cfg.home_vault_admin.enabled and not os.environ.get("PYTEST_CURRENT_TEST"):
+            await home_vault_admin_runner.start()
 
         await event_bus.emit(
             SystemEvent(
@@ -132,6 +138,8 @@ def create_app(config: VaultOSConfig | None = None) -> FastAPI:
         try:
             yield
         finally:
+            await home_vault_admin_runner.stop()
+            await clipdrop.stop_sweeper()
             await hindsight.stop_worker()
             await netlens.stop()
             await docforge_worker.stop()
@@ -187,6 +195,48 @@ def create_app(config: VaultOSConfig | None = None) -> FastAPI:
     app.include_router(netlens_router)
     app.include_router(vault_tunnel_router)
     app.include_router(public_airlock.router)
+
+    @app.api_route("/admin", methods=["GET", "POST", "PUT", "PATCH", "DELETE"], include_in_schema=False)
+    @app.api_route("/admin/{rest:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"], include_in_schema=False)
+    @app.api_route("/admin-api", methods=["GET", "POST", "PUT", "PATCH", "DELETE"], include_in_schema=False)
+    @app.api_route("/admin-api/{rest:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"], include_in_schema=False)
+    async def block_admin_routes_on_main_port(rest: str = ""):
+        raise HTTPException(status_code=404, detail="HomeVault Admin runs exclusively on localhost.")
+
+    @app.post("/share", include_in_schema=False)
+    async def pwa_share_target(
+        title: str | None = Form(default=None),
+        text: str | None = Form(default=None),
+        url: str | None = Form(default=None),
+        image: UploadFile | None = File(default=None),
+        file: UploadFile | None = File(default=None),
+        identity: Identity = Depends(require_tailnet),
+    ):
+        upload = image or file
+        file_bytes: bytes | None = None
+        filename: str | None = None
+        content_type: str | None = None
+        if upload is not None:
+            raw = await upload.read(10 * 1024 * 1024 + 1)
+            if len(raw) > 10 * 1024 * 1024:
+                return RedirectResponse(url="/clipdrop?shared=error", status_code=303)
+            if raw:
+                file_bytes = raw
+                filename = upload.filename
+                content_type = upload.content_type
+        try:
+            await clipdrop.ingest_pwa_share(
+                title=title,
+                text=text,
+                url=url,
+                file_bytes=file_bytes,
+                filename=filename,
+                content_type=content_type,
+                source_node=identity.node_id,
+            )
+            return RedirectResponse(url="/clipdrop?shared=1", status_code=303)
+        except Exception:
+            return RedirectResponse(url="/clipdrop?shared=error", status_code=303)
 
     dist_dir = cfg.frontend_dist_path
     assets_dir = dist_dir / "assets"
