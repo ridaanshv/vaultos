@@ -79,7 +79,7 @@ if (-not (Test-Path -LiteralPath $DistIndex)) {
 Write-Host '[4/4] Syncing Python dependencies & starting VaultOS...' -ForegroundColor Yellow
 Push-Location $BackendDir
 try {
-  & $UvExe sync
+  & $UvExe sync --python 3.13
   if ($LASTEXITCODE -ne 0) { throw 'uv sync failed.' }
 
   if (-not $NoBrowser) {
@@ -109,7 +109,7 @@ try {
   Write-Host 'Press Ctrl+C to stop.' -ForegroundColor DarkGray
   Write-Host ''
 
-  & $UvExe run uvicorn main:app --host 127.0.0.1 --port $Port
+  & $UvExe run --python 3.13 uvicorn main:app --host 127.0.0.1 --port $Port
 } finally {
   Pop-Location
 }
