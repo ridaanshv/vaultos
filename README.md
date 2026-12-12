@@ -2,6 +2,22 @@
 
 VaultOS is a modular monolith Personal Server OS designed to run on a Windows 11 home server over a private Tailscale Tailnet, with scoped external sharing via Tailscale Funnel (`/public/s/*`).
 
+## 1-Click Windows Install (No Git or Node.js Required)
+
+### Option A: One-Line PowerShell Installer
+Open PowerShell on Windows 10/11 and run:
+```powershell
+irm https://raw.githubusercontent.com/ridaanshv/vaultos/main/install.ps1 | iex
+```
+This downloads the pre-built release, auto-installs `uv` (Python manager) if needed, creates a **VaultOS** Desktop shortcut, and opens `http://127.0.0.1:8480` in your browser.
+
+### Option B: Download & Double-Click
+1. Download **`VaultOS-Windows.zip`** from the [Latest GitHub Release](https://github.com/ridaanshv/vaultos/releases/latest).
+2. Extract the ZIP folder and double-click **`Start-VaultOS.bat`**.
+3. Open **http://127.0.0.1:8480** for VaultOS (and **http://127.0.0.1:8481** on the host PC to add shared folders to Home Vault).
+
+---
+
 ## Current Implementation: Phase 1 (The Spine & 3-Tier Memory Foundation)
 - **SPINE-01 (`backend/core/tailscale_auth.py`):** Tailscale `WhoIs` identity middleware (native Windows 11 `tailscale` CLI lookup + Linux Unix socket fallback), `ADMIN` vs `MEMBER` role enforcement, and a hard `PUBLIC_FUNNEL` path jail returning `403 Forbidden` for any Funnel request outside `/public/s/*`.
 - **SPINE-02 (`frontend/src/components/omnibar/OmnibarDialog.tsx`):** Unified `Ctrl+K` Omnibar with instant SQLite FTS5 search, `?` Hindsight recall with transparent offline fallback, and `/` slash commands.
