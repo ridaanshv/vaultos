@@ -1,0 +1,52 @@
+name: Build Windows Release
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build frontend PWA
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Assemble VaultOS-Windows.zip
+        run: |
+          mkdir -p dist_pkg/VaultOS/backend dist_pkg/VaultOS/config dist_pkg/VaultOS/frontend
+          cp -a backend/. dist_pkg/VaultOS/backend/
+          rm -rf dist_pkg/VaultOS/backend/.venv dist_pkg/VaultOS/backend/__pycache__ dist_pkg/VaultOS/backend/.pytest_cache dist_pkg/VaultOS/backend/tests
+          find dist_pkg/VaultOS/backend -type d -name "__pycache__" -exec rm -rf {} +
+          cp -a config/. dist_pkg/VaultOS/config/
+          rm -f dist_pkg/VaultOS/config/vaultos.yaml
+          cp -a frontend/dist dist_pkg/VaultOS/frontend/dist
+          cp Start-VaultOS.bat start-vaultos.ps1 install.ps1 README.md docker-compose.yml dist_pkg/VaultOS/
+          (cd dist_pkg && zip -rq ../VaultOS-Windows.zip VaultOS)
+
+      - name: Publish rolling latest release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: VaultOS Windows Release (Latest)
+          body: Pre-built Windows bundle (includes built frontend PWA so Git and Node.js are not required). Unzip and double-click `Start-VaultOS.bat`, or run `irm https://raw.githubusercontent.com/ridaanshv/vaultos/main/install.ps1 | iex` in PowerShell.
+          files: VaultOS-Windows.zip
+          make_latest: true
+          prerelease: false
