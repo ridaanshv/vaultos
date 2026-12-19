@@ -28,6 +28,7 @@ const SLASH_PRESETS = [
   { cmd: '/focus 60', desc: 'Enable NetLens Focus-Mode DNS shield for 60 minutes', category: 'Network', memberAllowed: false },
   { cmd: '/dns doubleclick.net', desc: 'Test NetLens DNS policy and DoH resolver', category: 'Network', memberAllowed: false },
   { cmd: '/tunnel https://example.com', desc: 'Open a public URL inside an isolated VaultTunnel tab', category: 'Network', memberAllowed: false },
+  { cmd: '/remote', desc: 'Check TailRemote displays, active desktop sessions, and viewer URL', category: 'Network', memberAllowed: false },
 ];
 
 export const OmnibarDialog: React.FC<OmnibarDialogProps> = ({

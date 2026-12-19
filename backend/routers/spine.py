@@ -104,12 +104,15 @@ async def spine_status(
 
     netlens = getattr(request.app.state, "netlens", None)
     vault_tunnel = getattr(request.app.state, "vault_tunnel", None)
+    tailremote = getattr(request.app.state, "tailremote", None)
     focus_st = netlens.focus_status() if netlens is not None else {"active": False, "remaining_seconds": 0, "expires_at": None}
     tunnel_sessions = len(vault_tunnel.list_sessions()) if vault_tunnel is not None else 0
+    remote_sessions = len(tailremote.list_sessions()) if tailremote is not None else 0
+    remote_displays = len(tailremote.list_displays()) if tailremote is not None else 0
 
     return {
         "timestamp": now_ist_iso(),
-        "phase": "Phase 4: Complete 11-Module Personal Server OS (v1.0.0)",
+        "phase": "Phase 4: Complete 12-Module Personal Server OS (v1.0.0)",
         "identity": identity.model_dump(),
         "host": host_block,
         "sqlite": sqlite_info,
@@ -133,6 +136,10 @@ async def spine_status(
         },
         "vault_tunnel": {
             "active_sessions": tunnel_sessions,
+        },
+        "tailremote": {
+            "active_sessions": remote_sessions,
+            "displays": remote_displays,
         },
         "pipelines_registered": len(BUILTIN_PIPELINES),
     }

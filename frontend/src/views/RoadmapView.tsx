@@ -17,6 +17,7 @@ const SYSTEM_SERVICES = [
   { id: 'pinghub', name: 'PingHub OTP Relay', status: 'ACTIVE', table: 'RAM-only (60s TTL)', scope: 'Ephemeral in-memory Android OTP parser and desktop SSE toast broadcaster.' },
   { id: 'netlens', name: 'NetLens DNS Shield', status: 'ACTIVE', table: 'netlens_queries', scope: 'Tailnet DNS sinkhole, DoH resolver, per-device query analytics, and Focus-Mode shield.' },
   { id: 'vaulttunnel', name: 'VaultTunnel Browser', status: 'ACTIVE', table: 'Ephemeral RAM', scope: 'Sandboxed remote browser routed through NetLens with 1-click Obsidian clipper and safe Home Vault downloads.' },
+  { id: 'tailremote', name: 'TailRemote Desktop', status: 'ACTIVE', table: 'Ephemeral RAM', scope: 'Low-latency P2P remote desktop streaming with TailRemote binary input (0x01-0x06), display switching, clipboard sync, file drop, and Tailnet peer wake.' },
 ];
 
 export const RoadmapView: React.FC<RoadmapViewProps> = ({ status }) => {
@@ -28,7 +29,7 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({ status }) => {
         <div>
           <h1 className="page-title">System Services &amp; Storage</h1>
           <p className="page-subtitle">
-            Live status and SQLite storage metrics across all 11 VaultOS services in v1.0.0.
+            Live status and SQLite storage metrics across all 12 VaultOS services in v1.0.0.
           </p>
         </div>
       </div>
@@ -36,7 +37,7 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({ status }) => {
       <section className="panel">
         <div className="panel-head">
           <h2 className="panel-title">Active Services &amp; Schema Storage</h2>
-          <span className="panel-meta">11 of 11 Services Active (v1.0.0)</span>
+          <span className="panel-meta">12 of 12 Services Active (v1.0.0)</span>
         </div>
         <div className="table-wrap">
           <table className="data-table">

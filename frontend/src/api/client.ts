@@ -52,6 +52,10 @@ export interface SpineStatus {
   vault_tunnel?: {
     active_sessions: number;
   };
+  tailremote?: {
+    active_sessions: number;
+    displays: number;
+  };
   pipelines_registered: number;
 }
 
@@ -1070,4 +1074,131 @@ export const api = {
     apiFetch<{ closed: boolean; session_id: string }>(`/api/tunnel/sessions/${encodeURIComponent(sessionId)}`, {
       method: 'DELETE',
     }),
+
+  // TailRemote Desktop
+  getRemoteStatus: () => apiFetch<RemoteStatusResponse>('/api/remote/status'),
+  refreshRemotePeers: () =>
+    apiFetch<{ peers: RemotePeer[]; count: number }>('/api/remote/peers/refresh', {
+      method: 'POST',
+    }),
+  createRemoteSession: (payload: {
+    display_id?: string;
+    fps?: number;
+    mode?: 'maxxing' | 'data_saver';
+    view_only?: boolean;
+    show_cursor?: boolean;
+  }) =>
+    apiFetch<{ session: RemoteSessionInfo }>('/api/remote/sessions', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateRemoteStream: (
+    sessionId: string,
+    payload: {
+      fps?: number;
+      mode?: 'maxxing' | 'data_saver';
+      view_only?: boolean;
+      show_cursor?: boolean;
+    }
+  ) =>
+    apiFetch<{ session: RemoteSessionInfo }>(`/api/remote/sessions/${encodeURIComponent(sessionId)}/stream`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  switchRemoteDisplay: (sessionId: string, displayId: string) =>
+    apiFetch<{ session: RemoteSessionInfo }>(`/api/remote/sessions/${encodeURIComponent(sessionId)}/display`, {
+      method: 'POST',
+      body: JSON.stringify({ display_id: displayId }),
+    }),
+  closeRemoteSession: (sessionId: string) =>
+    apiFetch<{ closed: boolean; session_id: string }>(`/api/remote/sessions/${encodeURIComponent(sessionId)}`, {
+      method: 'DELETE',
+    }),
+  getRemoteClipboard: () => apiFetch<{ text: string }>('/api/remote/clipboard'),
+  setRemoteClipboard: (text: string) =>
+    apiFetch<{ ok: boolean; chars: number }>('/api/remote/clipboard', {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    }),
+  uploadRemoteFile: async (file: File, destination: 'downloads' | 'desktop' | 'vault') => {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('destination', destination);
+    return apiFetch<{ file: { name: string; destination: string; path: string; size_bytes: number } }>(
+      '/api/remote/files/upload',
+      { method: 'POST', body: form }
+    );
+  },
+  wakeRemotePeer: (target: string) =>
+    apiFetch<{ ok: boolean; mac: string; relayed: boolean; via: string }>('/api/remote/wake', {
+      method: 'POST',
+      body: JSON.stringify({ target }),
+    }),
 };
+
+export interface RemoteDisplay {
+  id: string;
+  name: string;
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  width: number;
+  height: number;
+  pixel_width: number;
+  pixel_height: number;
+  refresh_rate: number;
+  dpi: number;
+  primary: boolean;
+  is_virtual: boolean;
+}
+
+export interface RemotePeer {
+  id: string;
+  name: string;
+  dns: string;
+  os: string;
+  ips: string[];
+  online: boolean;
+  network_path: string;
+  native_online: boolean;
+  native_url: string | null;
+  latency_ms: number | null;
+  viewing: boolean;
+  mac: string | null;
+  last_seen: string;
+}
+
+export interface RemoteSessionInfo {
+  session_id: string;
+  owner_node: string;
+  display_id: string;
+  display_name: string;
+  fps: number;
+  mode: 'maxxing' | 'data_saver';
+  view_only: boolean;
+  show_cursor: boolean;
+  connected: boolean;
+  frames_encoded: number;
+  bytes_sent: number;
+  capture_fps: number;
+  avg_encode_ms: number;
+  width: number;
+  height: number;
+  created_at: string;
+}
+
+export interface RemoteStatusResponse {
+  enabled: boolean;
+  input_injection_enabled: boolean;
+  same_device: boolean;
+  default_fps: number;
+  max_sessions: number;
+  native_peer_port: number;
+  engine: string;
+  displays: RemoteDisplay[];
+  sessions: RemoteSessionInfo[];
+  peers: RemotePeer[];
+  connect_url: string;
+  qr_svg: string;
+}

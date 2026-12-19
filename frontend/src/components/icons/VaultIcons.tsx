@@ -224,3 +224,11 @@ export const FilterIcon: React.FC<IconProps> = ({ size = 16 }) => (
     <path d="M3 4.5 H17 L12 10.5 V16 L8 14.5 V10.5 Z" />
   </svg>
 );
+
+export const MonitorIcon: React.FC<IconProps> = ({ size = 16 }) => (
+  <svg {...baseProps(size)}>
+    <rect x="2.5" y="3.5" width="15" height="10.5" />
+    <path d="M7 16.5 H13" />
+    <path d="M10 14 V16.5" />
+  </svg>
+);

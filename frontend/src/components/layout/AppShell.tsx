@@ -15,6 +15,7 @@ import {
   LayersIcon,
   LinkShareIcon,
   MenuIcon,
+  MonitorIcon,
   MoonIcon,
   RadarIcon,
   SearchIcon,
@@ -36,6 +37,7 @@ export type NavRoute =
   | 'devbridge'
   | 'netlens'
   | 'tunnel'
+  | 'remote'
   | 'guard'
   | 'events'
   | 'roadmap'
@@ -76,6 +78,7 @@ const INFRA_AND_VAULT_NAV: Array<{ id: NavRoute; title: string; sub: string; ico
 const NETWORK_AND_BROWSER_NAV: Array<{ id: NavRoute; title: string; sub: string; icon: React.ReactNode }> = [
   { id: 'netlens', title: 'NetLens DNS Shield', sub: 'Tracker sinkhole & Focus Shield', icon: <FilterIcon size={16} /> },
   { id: 'tunnel', title: 'VaultTunnel Browser', sub: 'Airlocked remote tab & clipper', icon: <GlobeIcon size={16} /> },
+  { id: 'remote', title: 'TailRemote', sub: 'Live desktop stream & peer wake', icon: <MonitorIcon size={16} /> },
 ];
 
 const CONTROL_PLANE_NAV: Array<{ id: NavRoute; title: string; sub: string; icon: React.ReactNode }> = [

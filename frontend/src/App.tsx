@@ -15,6 +15,7 @@ import { PrivacyView, TermsView } from './views/LegalViews';
 import { NetLensView } from './views/NetLensView';
 import { OverviewMemoryView } from './views/OverviewMemoryView';
 import { RoadmapView } from './views/RoadmapView';
+import { TailRemoteView } from './views/TailRemoteView';
 import { TailscaleGuardView } from './views/TailscaleGuardView';
 import { VaultGateView } from './views/VaultGateView';
 import { VaultTunnelView } from './views/VaultTunnelView';
@@ -51,6 +52,8 @@ function routeFromPathname(pathname: string): NavRoute {
       return 'netlens';
     case '/tunnel':
       return 'tunnel';
+    case '/remote':
+      return 'remote';
     case '/guard':
       return 'guard';
     case '/events':
@@ -248,6 +251,10 @@ export const App: React.FC = () => {
           onConsumeInitialUrl={() => setPendingTunnelUrl(null)}
           onDataMutated={triggerGlobalRefresh}
         />
+      )}
+
+      {route === 'remote' && (
+        <TailRemoteView isAdmin={isAdmin} onDataMutated={triggerGlobalRefresh} />
       )}
 
       {route === 'guard' && <TailscaleGuardView identity={status?.identity ?? null} />}
