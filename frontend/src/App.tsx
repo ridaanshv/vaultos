@@ -25,6 +25,7 @@ const MEMBER_ALLOWED_ROUTES: ReadonlySet<NavRoute> = new Set([
   'overview',
   'vault',
   'clipdrop',
+  'docforge',
   'netlens',
   'remote',
   'privacy',

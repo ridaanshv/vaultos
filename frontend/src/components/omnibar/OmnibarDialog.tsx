@@ -21,7 +21,7 @@ const SLASH_PRESETS = [
   { cmd: '/sync', desc: 'Flush pending Hindsight memory queue', category: 'Memory', memberAllowed: false },
   { cmd: '/share last-clip 15m', desc: 'Create an ephemeral VaultGate Funnel link for the latest clip', category: 'Files', memberAllowed: false },
   { cmd: '/funnel off', desc: 'Emergency Kill-Switch: revoke all active VaultGate shares', category: 'Security', memberAllowed: false },
-  { cmd: '/ocr Shared/receipt.png', desc: 'Queue local WinRT/PDF OCR extraction in DocForge', category: 'Files', memberAllowed: false },
+  { cmd: '/ocr Shared/receipt.png', desc: 'Queue local WinRT/PDF OCR extraction in DocForge', category: 'Files', memberAllowed: true },
   { cmd: '/wake main', desc: 'Send Wake-on-LAN Magic Packet to Main PC', category: 'Network', memberAllowed: false },
   { cmd: '/sleep main', desc: 'Trigger remote suspend on Main PC', category: 'Network', memberAllowed: false },
   { cmd: '/secret', desc: 'Check Dead-Drop Argon2id vault status and matching keys', category: 'Security', memberAllowed: false },

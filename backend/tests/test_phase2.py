@@ -307,6 +307,48 @@ def test_mod03_docforge_exif_pdf_snapreceipt_ocr_and_ssrf_guard(client: TestClie
         assert ssrf_ts.json()["job"]["status"] == "FAILED"
 
 
+    # 6. MEMBER can use DocForge on Shared/ files & expenses, cannot access Private/, missing files -> 404, Funnel -> 403
+    member_headers = {"X-VaultOS-Dev-Role": "MEMBER"}
+    assert client.get("/api/docforge/jobs", headers=member_headers).status_code == 200
+    assert client.get("/api/docforge/expenses", headers=member_headers).status_code == 200
+    m_job = client.post(
+        "/api/docforge/jobs",
+        headers=member_headers,
+        json={
+            "job_type": "EXIF_STRIP",
+            "input_payload": {"relative_vault_path": "Shared/photo.jpg"},
+            "run_immediately": True,
+        },
+    )
+    assert m_job.status_code == 202
+    assert m_job.json()["job"]["status"] == "COMPLETED"
+    assert (
+        client.post(
+            "/api/docforge/jobs",
+            headers=member_headers,
+            json={
+                "job_type": "EXIF_STRIP",
+                "input_payload": {"relative_vault_path": "Private/secret.jpg"},
+                "run_immediately": True,
+            },
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            "/api/docforge/jobs",
+            headers=member_headers,
+            json={
+                "job_type": "EXIF_STRIP",
+                "input_payload": {"relative_vault_path": "Shared/does_not_exist.jpg"},
+                "run_immediately": True,
+            },
+        ).status_code
+        == 404
+    )
+    assert client.get("/api/docforge/jobs", headers={"Tailscale-Funnel-Request": "1"}).status_code == 403
+
+
 def test_mod11_vaultgate_pin_lockout_burn_exif_dropbox_and_killswitch(client: TestClient):
     client.post(
         "/api/vault/upload",

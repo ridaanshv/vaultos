@@ -91,6 +91,7 @@ const MEMBER_COMMON_NAV: Array<{ id: NavRoute; title: string; sub: string; icon:
   { id: 'overview', title: 'Shared Hub', sub: 'Household workspace & search', icon: <FolderIcon size={16} /> },
   { id: 'vault', title: 'Shared Files', sub: 'Browse & upload to Shared', icon: <FolderIcon size={16} /> },
   { id: 'clipdrop', title: 'ClipDrop', sub: 'Shared text, links & images', icon: <ClipboardIcon size={16} /> },
+  { id: 'docforge', title: 'DocForge', sub: 'OCR, PDF tools & receipts', icon: <FileDocIcon size={16} /> },
   { id: 'netlens', title: 'Network Shield', sub: 'Ad blocking & Focus status', icon: <FilterIcon size={16} /> },
   { id: 'remote', title: 'TailRemote', sub: 'Live desktop stream & control', icon: <MonitorIcon size={16} /> },
 ];

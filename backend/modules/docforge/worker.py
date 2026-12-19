@@ -194,23 +194,44 @@ class DocForgeWorker:
                 await conn.commit()
             raise
 
+    def _resolve_vault_rel(self, raw_rel: str, role: str) -> Path:
+        rel = str(raw_rel).strip().replace("\\", "/").lstrip("/")
+        if not rel or ".." in Path(rel).parts:
+            raise PermissionError("Invalid Home Vault relative path.")
+        if role == "MEMBER" and rel != "Shared" and not rel.startswith("Shared/"):
+            raise PermissionError("MEMBER role can only process files inside Shared/.")
+        resolved = self._safe_input_path(rel)
+        if not resolved.exists() or not resolved.is_file():
+            raise FileNotFoundError(f"File not found in Home Vault: {rel}")
+        return resolved
+
     def _resolve_source_path(self, payload: dict[str, Any]) -> Path:
+        role = str(payload.get("role") or "ADMIN")
         if payload.get("source_path"):
-            return self._safe_input_path(str(payload["source_path"]))
+            if role == "MEMBER":
+                raise PermissionError("MEMBER role must supply relative_vault_path inside Shared/.")
+            resolved = self._safe_input_path(str(payload["source_path"]))
+            if not resolved.exists() or not resolved.is_file():
+                raise FileNotFoundError(f"Input file not found: {payload['source_path']}")
+            return resolved
         if payload.get("relative_vault_path"):
-            rel = str(payload["relative_vault_path"]).strip().replace("\\", "/").lstrip("/")
-            return self._safe_input_path(str(self.config.home_vault_path / rel))
+            return self._resolve_vault_rel(str(payload["relative_vault_path"]), role)
         raise ValueError("Missing source_path or relative_vault_path in job payload.")
 
     def _resolve_source_paths(self, payload: dict[str, Any]) -> list[Path]:
+        role = str(payload.get("role") or "ADMIN")
         if payload.get("source_paths"):
-            return [self._safe_input_path(str(p)) for p in payload["source_paths"]]
+            if role == "MEMBER":
+                raise PermissionError("MEMBER role must supply relative_vault_paths inside Shared/.")
+            out_abs: list[Path] = []
+            for p in payload["source_paths"]:
+                resolved = self._safe_input_path(str(p))
+                if not resolved.exists() or not resolved.is_file():
+                    raise FileNotFoundError(f"Input file not found: {p}")
+                out_abs.append(resolved)
+            return out_abs
         if payload.get("relative_vault_paths"):
-            out: list[Path] = []
-            for p in payload["relative_vault_paths"]:
-                rel = str(p).strip().replace("\\", "/").lstrip("/")
-                out.append(self._safe_input_path(str(self.config.home_vault_path / rel)))
-            return out
+            return [self._resolve_vault_rel(str(p), role) for p in payload["relative_vault_paths"]]
         raise ValueError("Missing source_paths or relative_vault_paths in job payload.")
 
     async def _run_handler(self, job_type: str, payload: dict[str, Any], job_id: str) -> dict[str, Any]:

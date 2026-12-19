@@ -340,8 +340,6 @@ async def omnibar_command(
         }
 
     if cmd == "/ocr":
-        if identity.role != "ADMIN":
-            raise HTTPException(status_code=403, detail="ADMIN role required to run DocForge OCR.")
         if not args:
             return {
                 "status": "error",
@@ -352,7 +350,7 @@ async def omnibar_command(
         home_vault = request.app.state.home_vault
         docforge_worker = request.app.state.docforge_worker
         try:
-            resolved, norm_rel = home_vault.resolve_safe_path(args, "ADMIN")
+            resolved, norm_rel = home_vault.resolve_safe_path(args, identity.role)
             if not resolved.exists() or not resolved.is_file():
                 raise FileNotFoundError(f"File not found in Home Vault: {args}")
         except (PermissionError, FileNotFoundError) as exc:
@@ -364,7 +362,7 @@ async def omnibar_command(
             }
         job = await docforge_worker.enqueue_job(
             "OCR_EXTRACT",
-            {"source_path": str(resolved), "relative_path": norm_rel},
+            {"relative_vault_path": norm_rel, "role": identity.role, "device": identity.hostname},
             priority="INTERACTIVE",
         )
         return {

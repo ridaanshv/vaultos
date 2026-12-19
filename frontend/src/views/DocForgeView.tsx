@@ -7,13 +7,13 @@ import {
 import { FileDocIcon, RefreshIcon } from '../components/icons/VaultIcons';
 
 interface DocForgeViewProps {
-  isAdmin: boolean;
+  isAdmin?: boolean;
   onDataMutated: () => void;
 }
 
 type StudioTab = 'ocr' | 'pdf' | 'linkrot' | 'receipts';
 
-export const DocForgeView: React.FC<DocForgeViewProps> = ({ isAdmin, onDataMutated }) => {
+export const DocForgeView: React.FC<DocForgeViewProps> = ({ onDataMutated }) => {
   const [tab, setTab] = useState<StudioTab>('ocr');
   const [jobs, setJobs] = useState<DocForgeJob[]>([]);
   const [expenses, setExpenses] = useState<ExpenseListResponse | null>(null);
@@ -41,10 +41,6 @@ export const DocForgeView: React.FC<DocForgeViewProps> = ({ isAdmin, onDataMutat
   const [category, setCategory] = useState('Food');
 
   const loadAll = useCallback(async () => {
-    if (!isAdmin) {
-      setLoading(false);
-      return;
-    }
     setLoading(true);
     setError(null);
     try {
@@ -56,7 +52,7 @@ export const DocForgeView: React.FC<DocForgeViewProps> = ({ isAdmin, onDataMutat
     } finally {
       setLoading(false);
     }
-  }, [isAdmin]);
+  }, []);
 
   useEffect(() => {
     void loadAll();
@@ -137,17 +133,6 @@ export const DocForgeView: React.FC<DocForgeViewProps> = ({ isAdmin, onDataMutat
       setRunning(false);
     }
   };
-
-  if (!isAdmin) {
-    return (
-      <section className="panel">
-        <h1 className="page-title">DocForge Workstation</h1>
-        <div className="state-box state-error" style={{ marginTop: 12 }}>
-          ADMIN role is required to operate DocForge workers and view the private expense ledger.
-        </div>
-      </section>
-    );
-  }
 
   return (
     <>

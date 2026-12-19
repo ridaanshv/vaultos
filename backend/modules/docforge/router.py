@@ -5,7 +5,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
-from core.tailscale_auth import Identity, require_admin
+from core.tailscale_auth import Identity, require_tailnet
 
 router = APIRouter(prefix="/api/docforge", tags=["docforge"])
 
@@ -41,10 +41,10 @@ class ManualExpenseRequest(BaseModel):
 async def create_docforge_job(
     body: EnqueueJobRequest,
     request: Request,
-    identity: Identity = Depends(require_admin),
+    identity: Identity = Depends(require_tailnet),
 ) -> dict[str, Any]:
     worker = request.app.state.docforge_worker
-    payload = {**body.input_payload, "device": identity.hostname}
+    payload = {**body.input_payload, "device": identity.hostname, "role": identity.role}
     job = await worker.enqueue_job(body.job_type, payload, priority=body.priority)
     if body.run_immediately:
         try:
@@ -53,6 +53,8 @@ async def create_docforge_job(
             return {"job": updated}
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"job": job}
@@ -62,7 +64,7 @@ async def create_docforge_job(
 async def list_docforge_jobs(
     request: Request,
     limit: int = Query(default=40, ge=1, le=200),
-    _: Identity = Depends(require_admin),
+    _: Identity = Depends(require_tailnet),
 ) -> dict[str, Any]:
     worker = request.app.state.docforge_worker
     jobs = await worker.list_jobs(limit=limit)
@@ -73,7 +75,7 @@ async def list_docforge_jobs(
 async def get_docforge_job(
     job_id: str,
     request: Request,
-    _: Identity = Depends(require_admin),
+    _: Identity = Depends(require_tailnet),
 ) -> dict[str, Any]:
     worker = request.app.state.docforge_worker
     job = await worker.get_job(job_id)
@@ -86,7 +88,7 @@ async def get_docforge_job(
 async def list_expenses(
     request: Request,
     month: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}$"),
-    _: Identity = Depends(require_admin),
+    _: Identity = Depends(require_tailnet),
 ) -> dict[str, Any]:
     db = request.app.state.db
     async with db.connect() as conn:
@@ -118,7 +120,7 @@ async def list_expenses(
 async def create_manual_expense(
     body: ManualExpenseRequest,
     request: Request,
-    identity: Identity = Depends(require_admin),
+    identity: Identity = Depends(require_tailnet),
 ) -> dict[str, Any]:
     worker = request.app.state.docforge_worker
     job = await worker.enqueue_job(

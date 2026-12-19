@@ -480,7 +480,7 @@ async def archive_url_linkrot(url: str, web_archive_dir: Path, slug_id: str) -> 
 
     raw_bytes = bytearray()
     final_status = 0
-    async with httpx.AsyncClient(timeout=12.0, follow_redirects=False, headers={"User-Agent": "VaultOS-LinkRot/0.2"}) as client:
+    async with httpx.AsyncClient(timeout=12.0, follow_redirects=False, trust_env=False, headers={"User-Agent": "VaultOS-LinkRot/0.2"}) as client:
         for _ in range(4):
             async with client.stream("GET", current_url) as resp:
                 final_status = resp.status_code
