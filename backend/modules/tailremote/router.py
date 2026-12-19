@@ -24,8 +24,8 @@ from pydantic import BaseModel, Field
 
 from core.tailscale_auth import (
     Identity,
-    authenticate_websocket_admin,
-    require_admin,
+    authenticate_websocket_tailnet,
+    require_tailnet,
 )
 from modules.tailremote.capture import capture_display_jpeg, pack_frame_packet
 
@@ -76,7 +76,7 @@ def _resolve_base_url(request: Request) -> str:
 @router.get("/status")
 async def get_remote_status(
     request: Request,
-    identity: Identity = Depends(require_admin),
+    identity: Identity = Depends(require_tailnet),
 ) -> dict[str, Any]:
     svc = request.app.state.tailremote
     resolver = getattr(request.app.state, "whois_resolver", None)
@@ -99,7 +99,7 @@ async def get_remote_status(
 @router.post("/peers/refresh")
 async def refresh_remote_peers(
     request: Request,
-    _: Identity = Depends(require_admin),
+    _: Identity = Depends(require_tailnet),
 ) -> dict[str, Any]:
     svc = request.app.state.tailremote
     raw_peers = await svc.discover_peers(force=True)
@@ -110,7 +110,7 @@ async def refresh_remote_peers(
 @router.get("/agent-script", response_class=PlainTextResponse)
 async def get_remote_agent_script(
     request: Request,
-    _: Identity = Depends(require_admin),
+    _: Identity = Depends(require_tailnet),
 ) -> PlainTextResponse:
     if not _AGENT_SCRIPT_PATH.exists():
         raise HTTPException(status_code=404, detail="TailRemote host agent script not found on server.")
@@ -126,7 +126,7 @@ async def get_remote_agent_script(
 @router.get("/agent-install.ps1", response_class=PlainTextResponse)
 async def get_remote_agent_installer(
     request: Request,
-    _: Identity = Depends(require_admin),
+    _: Identity = Depends(require_tailnet),
 ) -> PlainTextResponse:
     base_url = _resolve_base_url(request).rstrip("/")
     script_url = f"{base_url}/api/remote/agent-script"
@@ -159,7 +159,7 @@ async def get_remote_agent_installer(
 async def get_display_modes(
     display_id: str,
     request: Request,
-    _: Identity = Depends(require_admin),
+    _: Identity = Depends(require_tailnet),
 ) -> dict[str, Any]:
     svc = request.app.state.tailremote
     try:
@@ -173,7 +173,7 @@ async def get_display_modes(
 async def create_remote_session(
     body: CreateSessionRequest,
     request: Request,
-    identity: Identity = Depends(require_admin),
+    identity: Identity = Depends(require_tailnet),
 ) -> dict[str, Any]:
     svc = request.app.state.tailremote
     client_ip = request.client.host if request.client else "127.0.0.1"
@@ -199,7 +199,7 @@ async def create_remote_session(
 async def get_remote_session_stats(
     session_id: str,
     request: Request,
-    _: Identity = Depends(require_admin),
+    _: Identity = Depends(require_tailnet),
 ) -> dict[str, Any]:
     svc = request.app.state.tailremote
     sess = svc.get_session(session_id)
@@ -213,7 +213,7 @@ async def update_remote_stream(
     session_id: str,
     body: UpdateStreamRequest,
     request: Request,
-    _: Identity = Depends(require_admin),
+    _: Identity = Depends(require_tailnet),
 ) -> dict[str, Any]:
     svc = request.app.state.tailremote
     try:
@@ -252,7 +252,7 @@ async def switch_remote_display(
     session_id: str,
     body: SwitchDisplayRequest,
     request: Request,
-    _: Identity = Depends(require_admin),
+    _: Identity = Depends(require_tailnet),
 ) -> dict[str, Any]:
     svc = request.app.state.tailremote
     try:
@@ -277,7 +277,7 @@ async def switch_remote_display(
 async def delete_remote_session(
     session_id: str,
     request: Request,
-    _: Identity = Depends(require_admin),
+    _: Identity = Depends(require_tailnet),
 ) -> dict[str, Any]:
     svc = request.app.state.tailremote
     closed = await svc.close_session(session_id)
@@ -290,7 +290,7 @@ async def delete_remote_session(
 async def pull_host_clipboard(
     request: Request,
     host_id: str = Query(default="local", min_length=1, max_length=128),
-    _: Identity = Depends(require_admin),
+    _: Identity = Depends(require_tailnet),
 ) -> dict[str, Any]:
     svc = request.app.state.tailremote
     try:
@@ -306,7 +306,7 @@ async def pull_host_clipboard(
 async def push_host_clipboard(
     body: ClipboardPushRequest,
     request: Request,
-    _: Identity = Depends(require_admin),
+    _: Identity = Depends(require_tailnet),
 ) -> dict[str, Any]:
     svc = request.app.state.tailremote
     try:
@@ -326,7 +326,7 @@ async def upload_remote_file(
     file: UploadFile = File(...),
     destination: Literal["downloads", "desktop", "vault"] = Form(default="downloads"),
     host_id: str = Form(default="local"),
-    _: Identity = Depends(require_admin),
+    _: Identity = Depends(require_tailnet),
 ) -> dict[str, Any]:
     svc = request.app.state.tailremote
     buf = bytearray()
@@ -357,7 +357,7 @@ async def upload_remote_file(
 async def wake_remote_peer(
     body: WakePeerRequest,
     request: Request,
-    _: Identity = Depends(require_admin),
+    _: Identity = Depends(require_tailnet),
 ) -> dict[str, Any]:
     svc = request.app.state.tailremote
     try:
@@ -370,7 +370,7 @@ async def wake_remote_peer(
 
 @router.websocket("/agent/ws")
 async def remote_host_agent_ws(websocket: WebSocket) -> None:
-    identity = await authenticate_websocket_admin(websocket)
+    identity = await authenticate_websocket_tailnet(websocket)
     svc = websocket.app.state.tailremote
     await websocket.accept()
 
@@ -479,7 +479,7 @@ async def remote_host_agent_ws(websocket: WebSocket) -> None:
 
 @router.websocket("/ws/{session_id}")
 async def remote_desktop_ws(websocket: WebSocket, session_id: str) -> None:
-    identity = await authenticate_websocket_admin(websocket)
+    identity = await authenticate_websocket_tailnet(websocket)
     svc = websocket.app.state.tailremote
     session = svc.get_session(session_id)
     if session is None or session.owner_node != identity.node_id:

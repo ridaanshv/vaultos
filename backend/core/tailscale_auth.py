@@ -435,7 +435,7 @@ def require_admin(identity: Identity = Depends(get_identity)) -> Identity:
     return identity
 
 
-async def authenticate_websocket_admin(websocket: WebSocket) -> Identity:
+async def _authenticate_websocket(websocket: WebSocket, allowed_roles: set[str]) -> Identity:
     """Explicit SPINE-01 guard for WebSocket upgrades (BaseHTTPMiddleware does not run on WS)."""
     headers = websocket.headers
     funnel_header = headers.get("tailscale-funnel-request")
@@ -468,6 +468,15 @@ async def authenticate_websocket_admin(websocket: WebSocket) -> Identity:
     else:
         identity = await resolver.resolve(remote_ip, dev_role_header=headers.get("x-vaultos-dev-role"))
 
-    if identity is None or identity.role != "ADMIN":
-        raise WebSocketException(code=1008, reason="ADMIN Tailnet identity required for WebSocket.")
+    if identity is None or identity.role not in allowed_roles:
+        role_label = "ADMIN" if allowed_roles == {"ADMIN"} else "Tailnet"
+        raise WebSocketException(code=1008, reason=f"{role_label} identity required for WebSocket.")
     return identity
+
+
+async def authenticate_websocket_admin(websocket: WebSocket) -> Identity:
+    return await _authenticate_websocket(websocket, {"ADMIN"})
+
+
+async def authenticate_websocket_tailnet(websocket: WebSocket) -> Identity:
+    return await _authenticate_websocket(websocket, {"ADMIN", "MEMBER"})

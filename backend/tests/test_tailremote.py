@@ -157,15 +157,18 @@ def test_tailremote_rest_rbac_clipboard_upload_qr_and_omnibar(tmp_path: Path):
         assert cmd.json()["status"] == "ok"
         assert cmd.json()["data"]["route"] == "/remote"
 
-        # RBAC: MEMBER and PUBLIC_FUNNEL strictly blocked (403)
+        # RBAC: MEMBER is allowed on TailRemote; PUBLIC_FUNNEL strictly blocked (403)
         m_headers = {"X-VaultOS-Dev-Role": "MEMBER", "X-VaultOS-Dev-User": "family@tailnet"}
-        assert tc.get("/api/remote/status", headers=m_headers).status_code == 403
-        assert tc.post("/api/remote/sessions", json={"fps": 15}, headers=m_headers).status_code == 403
-        assert tc.get("/api/remote/clipboard", headers=m_headers).status_code == 403
-        assert tc.post("/api/omnibar/command", json={"command": "/remote"}, headers=m_headers).status_code == 403
+        assert tc.get("/api/remote/status", headers=m_headers).status_code == 200
+        m_sess = tc.post("/api/remote/sessions", json={"fps": 15}, headers=m_headers)
+        assert m_sess.status_code == 201
+        assert tc.delete(f"/api/remote/sessions/{m_sess.json()['session']['session_id']}", headers=m_headers).status_code == 200
+        assert tc.get("/api/remote/clipboard", headers=m_headers).status_code == 200
+        assert tc.post("/api/omnibar/command", json={"command": "/remote"}, headers=m_headers).status_code == 200
 
         funnel_headers = {"Tailscale-Funnel-Request": "1"}
         assert tc.get("/api/remote/status", headers=funnel_headers).status_code == 403
+        assert tc.post("/api/remote/sessions", json={"fps": 15}, headers=funnel_headers).status_code == 403
 
 
 def test_tailremote_ws_stream_cswsh_and_view_only_enforcement(tmp_path: Path):
@@ -188,11 +191,11 @@ def test_tailremote_ws_stream_cswsh_and_view_only_enforcement(tmp_path: Path):
             ):
                 pass
 
-        # Security: MEMBER rejected on WebSocket (1008)
+        # Security: PUBLIC_FUNNEL rejected on WebSocket (1008)
         with pytest.raises(WebSocketDisconnect):
             with tc.websocket_connect(
                 f"/api/remote/ws/{sid}",
-                headers={"X-VaultOS-Dev-Role": "MEMBER"},
+                headers={"Tailscale-Funnel-Request": "1"},
             ):
                 pass
 
@@ -361,10 +364,13 @@ def test_tailremote_remote_agent_relay_stream_input_clipboard_and_upload(tmp_pat
         assert tc.portal is not None
         tc.portal.call(app.state.lan_radar.stop)
 
-        # 1. Agent script & installer endpoints (ADMIN only)
+        # 1. Agent script & installer endpoints (Tailnet ADMIN + MEMBER allowed; Funnel blocked)
         m_headers = {"X-VaultOS-Dev-Role": "MEMBER", "X-VaultOS-Dev-User": "family@tailnet"}
-        assert tc.get("/api/remote/agent-script", headers=m_headers).status_code == 403
-        assert tc.get("/api/remote/agent-install.ps1", headers=m_headers).status_code == 403
+        funnel_headers = {"Tailscale-Funnel-Request": "1"}
+        assert tc.get("/api/remote/agent-script", headers=m_headers).status_code == 200
+        assert tc.get("/api/remote/agent-install.ps1", headers=m_headers).status_code == 200
+        assert tc.get("/api/remote/agent-script", headers=funnel_headers).status_code == 403
+        assert tc.get("/api/remote/agent-install.ps1", headers=funnel_headers).status_code == 403
 
         script_res = tc.get("/api/remote/agent-script")
         assert script_res.status_code == 200
@@ -375,9 +381,9 @@ def test_tailremote_remote_agent_relay_stream_input_clipboard_and_upload(tmp_pat
         assert inst_res.status_code == 200
         assert "VaultOS-TailRemoteHost" in inst_res.text
 
-        # 2. MEMBER cannot register as a remote host agent
+        # 2. PUBLIC_FUNNEL cannot register as a remote host agent
         with pytest.raises(WebSocketDisconnect):
-            with tc.websocket_connect("/api/remote/agent/ws", headers=m_headers):
+            with tc.websocket_connect("/api/remote/agent/ws", headers=funnel_headers):
                 pass
 
         # 3. Connect simulated remote Windows host agent (rids-minipc)

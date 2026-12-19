@@ -92,6 +92,7 @@ const MEMBER_COMMON_NAV: Array<{ id: NavRoute; title: string; sub: string; icon:
   { id: 'vault', title: 'Shared Files', sub: 'Browse & upload to Shared', icon: <FolderIcon size={16} /> },
   { id: 'clipdrop', title: 'ClipDrop', sub: 'Shared text, links & images', icon: <ClipboardIcon size={16} /> },
   { id: 'netlens', title: 'Network Shield', sub: 'Ad blocking & Focus status', icon: <FilterIcon size={16} /> },
+  { id: 'remote', title: 'TailRemote', sub: 'Live desktop stream & control', icon: <MonitorIcon size={16} /> },
 ];
 
 export const AppShell: React.FC<AppShellProps> = ({

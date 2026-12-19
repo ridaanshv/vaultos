@@ -23,7 +23,7 @@ import {
 } from '../lib/tailremoteInput';
 
 interface TailRemoteViewProps {
-  isAdmin: boolean;
+  isAdmin?: boolean;
   onDataMutated: () => void;
 }
 
@@ -47,7 +47,7 @@ function parseFrameHeader(buf: ArrayBuffer): {
   return { width, height, seq, encodeMs, jpeg };
 }
 
-export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ isAdmin, onDataMutated }) => {
+export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ onDataMutated }) => {
   const [status, setStatus] = useState<RemoteStatusResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -128,10 +128,6 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ isAdmin, onDataM
   const availableDisplays: RemoteDisplay[] = selectedHost?.displays ?? status?.displays ?? [];
 
   const loadStatus = useCallback(async () => {
-    if (!isAdmin) {
-      setLoading(false);
-      return;
-    }
     setLoading(true);
     setError(null);
     try {
@@ -157,7 +153,7 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ isAdmin, onDataM
     } finally {
       setLoading(false);
     }
-  }, [isAdmin]);
+  }, []);
 
   useEffect(() => {
     void loadStatus();
@@ -250,7 +246,6 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ isAdmin, onDataM
     overrideDisplayId?: string,
     overrideViewOnly?: boolean
   ) => {
-    if (!isAdmin) return;
     const targetHostId = overrideHostId ?? selectedHostId;
     const targetDisplayId = overrideDisplayId ?? selectedDisplayId;
     const targetViewOnly = overrideViewOnly ?? viewOnly;
@@ -673,22 +668,6 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ isAdmin, onDataM
   const installUrl = status?.agent_install_url || `${window.location.origin}/api/remote/agent-install.ps1`;
   const scriptUrl = status?.agent_script_url || `${window.location.origin}/api/remote/agent-script`;
   const installCommand = `irm "${installUrl}" | iex`;
-
-  if (!isAdmin) {
-    return (
-      <>
-        <div className="page-header">
-          <div>
-            <h1 className="page-title">TailRemote</h1>
-            <p className="page-subtitle">Direct desktop streaming and input injection require ADMIN access.</p>
-          </div>
-        </div>
-        <div className="state-box state-error" role="alert">
-          <strong>ADMIN role required.</strong> TailRemote grants full keyboard and pointer control over the host machine and is restricted to owner devices.
-        </div>
-      </>
-    );
-  }
 
   return (
     <>

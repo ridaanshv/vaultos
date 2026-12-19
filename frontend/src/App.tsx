@@ -26,6 +26,7 @@ const MEMBER_ALLOWED_ROUTES: ReadonlySet<NavRoute> = new Set([
   'vault',
   'clipdrop',
   'netlens',
+  'remote',
   'privacy',
   'terms',
 ]);

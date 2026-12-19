@@ -549,8 +549,6 @@ async def omnibar_command(
             }
 
     if cmd == "/remote":
-        if identity.role != "ADMIN":
-            raise HTTPException(status_code=403, detail="ADMIN role required to access TailRemote.")
         tr = request.app.state.tailremote
         displays = tr.list_displays()
         sessions = tr.list_sessions()
