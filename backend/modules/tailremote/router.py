@@ -21,7 +21,6 @@ from pydantic import BaseModel, Field
 from core.tailscale_auth import (
     Identity,
     authenticate_websocket_admin,
-    is_loopback_ip,
     require_admin,
 )
 from modules.tailremote.capture import capture_display_jpeg, pack_frame_packet
@@ -73,8 +72,20 @@ async def get_remote_status(
     identity: Identity = Depends(require_admin),
 ) -> dict[str, Any]:
     svc = request.app.state.tailremote
-    client_ip = request.client.host if request.client else "127.0.0.1"
-    is_same = is_loopback_ip(client_ip) or identity.source in {"dev_loopback", "tailscale_status_self"}
+    resolver = getattr(request.app.state, "whois_resolver", None)
+    self_node = await resolver.get_local_self_node() if resolver is not None else None
+    is_same = identity.source in {
+        "dev_loopback",
+        "tailscale_status_self",
+        "loopback_fallback",
+        "dev_role_override",
+    } or (
+        self_node is not None
+        and (
+            (bool(self_node.get("node_id")) and identity.node_id == self_node.get("node_id"))
+            or (bool(self_node.get("tailscale_ip")) and identity.tailscale_ip == self_node.get("tailscale_ip"))
+        )
+    )
     return await svc.get_status(base_url=_resolve_base_url(request), is_same_device=is_same)
 
 
@@ -113,7 +124,7 @@ async def create_remote_session(
     try:
         session = await svc.create_session(
             owner_node=identity.node_id,
-            owner_ip=client_ip,
+            owner_ip=identity.tailscale_ip or client_ip,
             display_id=body.display_id,
             fps=body.fps,
             mode=body.mode,

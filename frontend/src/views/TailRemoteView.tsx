@@ -719,7 +719,7 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ isAdmin, onDataM
             Control: {viewOnly ? 'View-Only' : 'Interactive'}
           </button>
 
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.84rem' }}>
+          <label className="remote-cursor-toggle">
             <input
               type="checkbox"
               checked={showCursor}

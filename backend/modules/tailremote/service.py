@@ -376,7 +376,7 @@ class TailRemoteService:
         url = f"https://{dns}:{port}/api/device"
         started = time.perf_counter()
         try:
-            async with httpx.AsyncClient(timeout=1.2, verify=True, follow_redirects=False) as client:
+            async with httpx.AsyncClient(timeout=1.2, verify=True, follow_redirects=False, trust_env=False) as client:
                 resp = await client.get(url)
                 if resp.status_code != 200:
                     return None

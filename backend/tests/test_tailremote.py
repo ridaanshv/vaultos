@@ -297,3 +297,55 @@ def test_tailremote_double_ws_attach_stale_eviction_and_smb_wal_fallback(tmp_pat
         assert mgr._wal_unsupported is True
 
     asyncio.run(_verify_fallback())
+
+
+def test_tailremote_same_device_detection_under_tailscale_proxy(tmp_path: Path):
+    from unittest.mock import AsyncMock
+
+    app = _make_app(tmp_path)
+    app.state.config.tailscale.admin_logins = ["owner@tailnet.local"]
+
+    async def fake_cli_json(*args: str, timeout: float = 2.0):
+        if args[:2] == ("status", "--json"):
+            return {
+                "Self": {
+                    "ID": "node-host",
+                    "HostName": "HOST-SERVER",
+                    "TailscaleIPs": ["100.114.37.6"],
+                    "UserID": "u1",
+                },
+                "User": {"u1": {"LoginName": "owner@tailnet.local"}},
+            }
+        if args[:2] == ("whois", "--json") and len(args) >= 3 and args[2] == "100.107.251.51":
+            return {
+                "Node": {"StableID": "node-laptop", "ComputedName": "my-laptop", "Hostinfo": {"Hostname": "MY-LAPTOP"}},
+                "UserProfile": {"LoginName": "owner@tailnet.local"},
+            }
+        return None
+
+    app.state.whois_resolver._run_tailscale_cli_json = AsyncMock(side_effect=fake_cli_json)
+    with TestClient(app) as tc:
+        assert tc.portal is not None
+        tc.portal.call(app.state.lan_radar.stop)
+
+        # Direct loopback is the host itself
+        local_st = tc.get("/api/remote/status")
+        assert local_st.status_code == 200
+        assert local_st.json()["same_device"] is True
+
+        # Remote Tailnet peer proxied through tailscale serve (client IP is 127.0.0.1, XFF is peer IP)
+        remote_st = tc.get("/api/remote/status", headers={"X-Forwarded-For": "100.107.251.51"})
+        assert remote_st.status_code == 200
+        assert remote_st.json()["same_device"] is False
+
+        # Session owner_ip records the peer's Tailscale IP rather than loopback
+        sess_res = tc.post(
+            "/api/remote/sessions",
+            headers={"X-Forwarded-For": "100.107.251.51"},
+            json={"fps": 15, "view_only": False},
+        )
+        assert sess_res.status_code == 201
+        sid = sess_res.json()["session"]["session_id"]
+        sess = app.state.tailremote.get_session(sid)
+        assert sess is not None
+        assert sess.owner_ip == "100.107.251.51"
