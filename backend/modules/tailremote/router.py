@@ -264,13 +264,21 @@ async def remote_desktop_ws(websocket: WebSocket, session_id: str) -> None:
     if session is None or session.owner_node != identity.node_id:
         await websocket.close(code=1008, reason="Unknown or unauthorized TailRemote session.")
         return
+    if session.connected:
+        await websocket.close(code=1008, reason="TailRemote session is already connected.")
+        return
 
     await websocket.accept()
     session.connected = True
-    frame_credits = asyncio.Semaphore(2)
+    session.last_activity_mono = time.monotonic()
+    max_in_flight = 2
+    in_flight = 0
+    credit_ready = asyncio.Event()
+    credit_ready.set()
     stop_event = asyncio.Event()
 
     async def _producer() -> None:
+        nonlocal in_flight
         seq = 0
         last_digest = ""
         last_sent_at = 0.0
@@ -279,10 +287,11 @@ async def remote_desktop_ws(websocket: WebSocket, session_id: str) -> None:
         stats_tick = 0.0
 
         while not stop_event.is_set() and session.connected:
-            try:
-                await asyncio.wait_for(frame_credits.acquire(), timeout=0.5)
-            except asyncio.TimeoutError:
-                continue
+            if in_flight >= max_in_flight:
+                try:
+                    await asyncio.wait_for(credit_ready.wait(), timeout=0.5)
+                except asyncio.TimeoutError:
+                    continue
 
             if stop_event.is_set() or not session.connected:
                 break
@@ -317,7 +326,6 @@ async def remote_desktop_ws(websocket: WebSocket, session_id: str) -> None:
             now = time.monotonic()
             # Skip static duplicate frames unless keyframe requested or 3s heartbeat elapsed
             if not force_key and digest == last_digest and (now - last_sent_at) < 3.0:
-                frame_credits.release()
                 await asyncio.sleep(min(0.05, frame_interval))
                 continue
 
@@ -328,8 +336,13 @@ async def remote_desktop_ws(websocket: WebSocket, session_id: str) -> None:
             except Exception:
                 break
 
+            in_flight += 1
+            if in_flight >= max_in_flight:
+                credit_ready.clear()
+
             last_digest = digest
             last_sent_at = now
+            session.last_activity_mono = now
             session.frames_encoded += 1
             session.bytes_sent += len(packet)
             session.width = fw
@@ -361,6 +374,7 @@ async def remote_desktop_ws(websocket: WebSocket, session_id: str) -> None:
             msg = await websocket.receive()
             if msg["type"] == "websocket.disconnect":
                 break
+            session.last_activity_mono = time.monotonic()
             raw_bytes = msg.get("bytes")
             if raw_bytes is not None:
                 if not session.view_only:
@@ -370,9 +384,10 @@ async def remote_desktop_ws(websocket: WebSocket, session_id: str) -> None:
             if raw_text is None:
                 continue
             if raw_text == "video-ready":
-                # Replenish frame pacing credit (bounded to 2)
-                if frame_credits._value < 2:  # noqa: SLF001
-                    frame_credits.release()
+                if in_flight > 0:
+                    in_flight -= 1
+                if in_flight < max_in_flight:
+                    credit_ready.set()
                 continue
             if raw_text == "request-keyframe":
                 session.keyframe_event.set()
@@ -399,6 +414,8 @@ async def remote_desktop_ws(websocket: WebSocket, session_id: str) -> None:
     finally:
         stop_event.set()
         session.connected = False
+        session.last_activity_mono = time.monotonic()
+        credit_ready.set()
         producer_task.cancel()
         try:
             await producer_task

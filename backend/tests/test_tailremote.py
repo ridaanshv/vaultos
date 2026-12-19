@@ -238,3 +238,62 @@ def test_tailremote_ws_stream_cswsh_and_view_only_enforcement(tmp_path: Path):
         dl = tc.delete(f"/api/remote/sessions/{sid}")
         assert dl.status_code == 200
         assert dl.json()["closed"] is True
+
+
+def test_tailremote_double_ws_attach_stale_eviction_and_smb_wal_fallback(tmp_path: Path, monkeypatch):
+    import sqlite3
+    import time
+    from core.database import DatabaseManager
+
+    app = _make_app(tmp_path)
+    with TestClient(app) as tc:
+        assert tc.portal is not None
+        tc.portal.call(app.state.lan_radar.stop)
+
+        # 1. Double WebSocket attach to an already-connected session must be rejected (1008)
+        sid = tc.post("/api/remote/sessions", json={"fps": 15, "view_only": True}).json()["session"]["session_id"]
+        with tc.websocket_connect(f"/api/remote/ws/{sid}") as ws1:
+            _ = ws1.receive_bytes()
+            with pytest.raises(WebSocketDisconnect):
+                with tc.websocket_connect(f"/api/remote/ws/{sid}"):
+                    pass
+
+        # 2. Stale disconnected sessions older than TTL are pruned so max_sessions is never leaked
+        sess = app.state.tailremote.get_session(sid)
+        assert sess is not None and not sess.connected
+        sess.last_activity_mono = time.monotonic() - 120.0
+        assert app.state.tailremote.list_sessions() == []
+
+    # 3. DatabaseManager gracefully falls back from WAL to DELETE on SMB OperationalError
+    import asyncio
+    import aiosqlite
+
+    db_file = tmp_path / "smb_fallback.db"
+    mgr = DatabaseManager(db_file)
+    orig_connect = aiosqlite.connect
+
+    class _WalFailConn:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __getattr__(self, item):
+            return getattr(self._inner, item)
+
+        async def execute(self, sql, parameters=()):
+            if "journal_mode = WAL" in sql:
+                raise sqlite3.OperationalError("disk I/O error")
+            return await self._inner.execute(sql, parameters)
+
+    async def _fake_connect(path, *args, **kwargs):
+        inner = await orig_connect(path, *args, **kwargs)
+        return _WalFailConn(inner)
+
+    monkeypatch.setattr(aiosqlite, "connect", _fake_connect)
+
+    async def _verify_fallback():
+        async with mgr.connect() as conn:
+            row = await (await conn.execute("PRAGMA journal_mode;")).fetchone()
+            assert str(row[0]).lower() == "delete"
+        assert mgr._wal_unsupported is True
+
+    asyncio.run(_verify_fallback())

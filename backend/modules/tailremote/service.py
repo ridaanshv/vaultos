@@ -49,6 +49,7 @@ class RemoteSession:
     show_cursor: bool
     input_ctrl: RemoteInputController
     created_at: str = field(default_factory=now_ist_iso)
+    last_activity_mono: float = field(default_factory=time.monotonic)
     connected: bool = False
     frames_encoded: int = 0
     bytes_sent: int = 0
@@ -94,10 +95,16 @@ def _win32_get_clipboard_text() -> str:
     user32 = ctypes.windll.user32
     kernel32 = ctypes.windll.kernel32
     CF_UNICODETEXT = 13
+    user32.OpenClipboard.argtypes = [wintypes.HWND]
+    user32.OpenClipboard.restype = wintypes.BOOL
+    user32.CloseClipboard.argtypes = []
+    user32.CloseClipboard.restype = wintypes.BOOL
+    user32.GetClipboardData.argtypes = [wintypes.UINT]
     user32.GetClipboardData.restype = wintypes.HANDLE
     kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
     kernel32.GlobalLock.restype = ctypes.c_void_p
     kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalUnlock.restype = wintypes.BOOL
     if not user32.OpenClipboard(0):
         return ""
     try:
@@ -123,12 +130,20 @@ def _win32_set_clipboard_text(text: str) -> bool:
     CF_UNICODETEXT = 13
     GMEM_MOVEABLE = 0x0002
     encoded = (text[:_MAX_CLIPBOARD_CHARS] + "\0").encode("utf-16-le")
+    user32.OpenClipboard.argtypes = [wintypes.HWND]
+    user32.OpenClipboard.restype = wintypes.BOOL
+    user32.CloseClipboard.argtypes = []
+    user32.CloseClipboard.restype = wintypes.BOOL
+    user32.EmptyClipboard.argtypes = []
+    user32.EmptyClipboard.restype = wintypes.BOOL
     kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
     kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
     kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
     kernel32.GlobalLock.restype = ctypes.c_void_p
     kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalUnlock.restype = wintypes.BOOL
     kernel32.GlobalFree.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalFree.restype = wintypes.HGLOBAL
     user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
     user32.SetClipboardData.restype = wintypes.HANDLE
 
@@ -213,6 +228,19 @@ class TailRemoteService:
             session.fps,
         )
 
+    def _prune_stale_sessions(self, ttl_seconds: float = 60.0) -> int:
+        now = time.monotonic()
+        stale = [
+            sid
+            for sid, sess in self._sessions.items()
+            if not sess.connected and (now - sess.last_activity_mono) > ttl_seconds
+        ]
+        for sid in stale:
+            sess = self._sessions.pop(sid, None)
+            if sess is not None:
+                sess.input_ctrl.release_all()
+        return len(stale)
+
     async def create_session(
         self,
         owner_node: str,
@@ -223,6 +251,7 @@ class TailRemoteService:
         view_only: bool = True,
         show_cursor: bool = True,
     ) -> RemoteSession:
+        self._prune_stale_sessions()
         if len(self._sessions) >= self.config.tailremote.max_sessions:
             raise RuntimeError(f"Maximum concurrent remote sessions ({self.config.tailremote.max_sessions}) reached.")
 
@@ -272,6 +301,7 @@ class TailRemoteService:
         return self._sessions.get(session_id)
 
     def list_sessions(self) -> list[dict[str, Any]]:
+        self._prune_stale_sessions()
         return [s.to_dict() for s in self._sessions.values()]
 
     def update_stream(

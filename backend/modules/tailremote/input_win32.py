@@ -208,6 +208,10 @@ if sys.platform == "win32":
             ("u", _INPUT_UNION),
         ]
 
+    _USER32_SENDINPUT = ctypes.windll.user32.SendInput
+    _USER32_SENDINPUT.argtypes = [wintypes.UINT, ctypes.c_void_p, ctypes.c_int]
+    _USER32_SENDINPUT.restype = wintypes.UINT
+
 
 def _seq_is_newer(seq: int, last_seq: int) -> bool:
     """Signed 32-bit wraparound comparison matching C++ static_cast<int32_t>(seq - last) > 0."""

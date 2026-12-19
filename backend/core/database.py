@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import sqlite3
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator
@@ -262,14 +263,24 @@ def sanitize_fts_query(raw_query: str) -> str:
 class DatabaseManager:
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
+        self._wal_unsupported = False
 
     @asynccontextmanager
     async def connect(self) -> AsyncIterator[aiosqlite.Connection]:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         conn = await aiosqlite.connect(str(self.db_path))
         conn.row_factory = aiosqlite.Row
-        await conn.execute("PRAGMA journal_mode = WAL;")
-        await conn.execute("PRAGMA synchronous = NORMAL;")
+        if not self._wal_unsupported:
+            try:
+                await conn.execute("PRAGMA journal_mode = WAL;")
+                await conn.execute("PRAGMA synchronous = NORMAL;")
+            except sqlite3.OperationalError:
+                self._wal_unsupported = True
+                await conn.execute("PRAGMA journal_mode = DELETE;")
+                await conn.execute("PRAGMA synchronous = FULL;")
+        else:
+            await conn.execute("PRAGMA journal_mode = DELETE;")
+            await conn.execute("PRAGMA synchronous = FULL;")
         await conn.execute("PRAGMA foreign_keys = ON;")
         await conn.execute("PRAGMA busy_timeout = 5000;")
         try:

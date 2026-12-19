@@ -83,6 +83,7 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ isAdmin, onDataM
   const bridgeRef = useRef<RemoteInputBridge | null>(null);
   const sessionIdRef = useRef<string | null>(null);
   const viewOnlyRef = useRef<boolean>(viewOnly);
+  const sameDeviceInitRef = useRef<boolean>(false);
   const decodingRef = useRef<boolean>(false);
   const frameStatsRef = useRef({ count: 0, bytes: 0, winStart: performance.now() });
   const touchStateRef = useRef<{
@@ -121,7 +122,8 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ isAdmin, onDataM
         if (prev && data.displays.some((d) => d.id === prev)) return prev;
         return data.displays[0]?.id ?? '';
       });
-      if (data.same_device) {
+      if (data.same_device && !sameDeviceInitRef.current) {
+        sameDeviceInitRef.current = true;
         setViewOnly(true);
       }
     } catch (err) {
@@ -168,7 +170,25 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ isAdmin, onDataM
   );
 
   useEffect(() => {
+    const onWindowBlur = () => {
+      bridgeRef.current?.releaseAll();
+    };
+    const onPageHide = () => {
+      bridgeRef.current?.releaseAll();
+      const sid = sessionIdRef.current;
+      if (sid) {
+        sessionIdRef.current = null;
+        void fetch(`/api/remote/sessions/${encodeURIComponent(sid)}`, {
+          method: 'DELETE',
+          keepalive: true,
+        }).catch(() => {});
+      }
+    };
+    window.addEventListener('blur', onWindowBlur);
+    window.addEventListener('pagehide', onPageHide);
     return () => {
+      window.removeEventListener('blur', onWindowBlur);
+      window.removeEventListener('pagehide', onPageHide);
       void disconnect(true);
     };
   }, [disconnect]);
@@ -258,6 +278,10 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ isAdmin, onDataM
         decodingRef.current = true;
         try {
           const bitmap = await createImageBitmap(parsed.jpeg);
+          if (wsRef.current !== ws) {
+            bitmap.close();
+            return;
+          }
           const canvas = canvasRef.current;
           if (canvas) {
             if (canvas.width !== parsed.width || canvas.height !== parsed.height) {
@@ -306,6 +330,8 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ isAdmin, onDataM
         if (wsRef.current === ws) {
           wsRef.current = null;
           bridgeRef.current = null;
+          sessionIdRef.current = null;
+          setActiveSession(null);
           setConnState((prev) => (prev === 'error' ? 'error' : 'idle'));
         }
       };

@@ -76,8 +76,20 @@ def _capture_win32_gdi(display: DisplayInfo, show_cursor: bool) -> Image.Image |
     user32 = ctypes.windll.user32
     gdi32 = ctypes.windll.gdi32
 
-    # Ensure 64-bit HANDLE/pointer return types
+    # Ensure 64-bit HANDLE/pointer argtypes and restypes so handles are never truncated
+    user32.GetDC.argtypes = [wintypes.HWND]
     user32.GetDC.restype = wintypes.HDC
+    user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+    user32.ReleaseDC.restype = ctypes.c_int
+    user32.GetCursorInfo.argtypes = [ctypes.POINTER(_CURSORINFO)]
+    user32.GetCursorInfo.restype = wintypes.BOOL
+    user32.GetIconInfo.argtypes = [wintypes.HICON, ctypes.POINTER(_ICONINFO)]
+    user32.GetIconInfo.restype = wintypes.BOOL
+    user32.DrawIconEx.argtypes = [
+        wintypes.HDC, ctypes.c_int, ctypes.c_int, wintypes.HICON,
+        ctypes.c_int, ctypes.c_int, wintypes.UINT, wintypes.HBRUSH, wintypes.UINT,
+    ]
+    user32.DrawIconEx.restype = wintypes.BOOL
     gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
     gdi32.CreateCompatibleDC.restype = wintypes.HDC
     gdi32.CreateCompatibleBitmap.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
@@ -89,9 +101,15 @@ def _capture_win32_gdi(display: DisplayInfo, show_cursor: bool) -> Image.Image |
         wintypes.HDC, ctypes.c_int, ctypes.c_int, wintypes.DWORD,
     ]
     gdi32.BitBlt.restype = wintypes.BOOL
+    gdi32.GetDIBits.argtypes = [
+        wintypes.HDC, wintypes.HBITMAP, wintypes.UINT, wintypes.UINT,
+        ctypes.c_void_p, ctypes.POINTER(_BITMAPINFO), wintypes.UINT,
+    ]
+    gdi32.GetDIBits.restype = ctypes.c_int
     gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+    gdi32.DeleteObject.restype = wintypes.BOOL
     gdi32.DeleteDC.argtypes = [wintypes.HDC]
-    user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+    gdi32.DeleteDC.restype = wintypes.BOOL
 
     hdc_screen = user32.GetDC(0)
     if not hdc_screen:

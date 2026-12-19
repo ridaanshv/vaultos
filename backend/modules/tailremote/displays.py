@@ -3,10 +3,39 @@ from __future__ import annotations
 import ctypes
 from ctypes import wintypes
 from dataclasses import dataclass
+import os
 import sys
 from typing import Any
 
 _VIRTUAL_KEYWORDS = ("virtual", "idd", "parsec", "mttvdd", "spacedesk", "indirect")
+_DPI_AWARE_DONE = False
+
+
+def _ensure_dpi_aware() -> None:
+    global _DPI_AWARE_DONE
+    if _DPI_AWARE_DONE or sys.platform != "win32" or os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+    _DPI_AWARE_DONE = True
+    try:
+        user32 = ctypes.windll.user32
+        user32.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+        user32.SetProcessDpiAwarenessContext.restype = wintypes.BOOL
+        if user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):  # PER_MONITOR_AWARE_V2
+            return
+    except Exception:
+        pass
+    try:
+        shcore = ctypes.windll.shcore
+        shcore.SetProcessDpiAwareness.argtypes = [ctypes.c_int]
+        shcore.SetProcessDpiAwareness.restype = ctypes.c_long
+        if shcore.SetProcessDpiAwareness(2) == 0:
+            return
+    except Exception:
+        pass
+    try:
+        ctypes.windll.user32.SetProcessDPIAware()
+    except Exception:
+        pass
 
 
 @dataclass(frozen=True)
@@ -72,6 +101,7 @@ def get_virtual_screen_bounds() -> tuple[int, int, int, int]:
     """Returns (origin_x, origin_y, width, height) of the Windows virtual desktop."""
     if sys.platform != "win32":
         return (0, 0, 1920, 1080)
+    _ensure_dpi_aware()
     try:
         user32 = ctypes.windll.user32
         x = int(user32.GetSystemMetrics(76))  # SM_XVIRTUALSCREEN
@@ -146,12 +176,21 @@ def _normalize_display_id(device_name: str, index: int) -> str:
 def enumerate_displays() -> list[DisplayInfo]:
     if sys.platform != "win32":
         return [_fallback_display()]
+    _ensure_dpi_aware()
 
     displays: list[DisplayInfo] = []
     try:
         user32 = ctypes.windll.user32
+        user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(_MONITORINFOEXW)]
+        user32.GetMonitorInfoW.restype = wintypes.BOOL
+        user32.EnumDisplayMonitors.argtypes = [wintypes.HDC, ctypes.POINTER(wintypes.RECT), _MONITORENUMPROC, wintypes.LPARAM]
+        user32.EnumDisplayMonitors.restype = wintypes.BOOL
+        user32.EnumDisplaySettingsW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(_DEVMODEW)]
+        user32.EnumDisplaySettingsW.restype = wintypes.BOOL
         try:
             shcore = ctypes.windll.shcore
+            shcore.GetDpiForMonitor.argtypes = [wintypes.HMONITOR, ctypes.c_int, ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint)]
+            shcore.GetDpiForMonitor.restype = ctypes.c_long
         except Exception:
             shcore = None
 
