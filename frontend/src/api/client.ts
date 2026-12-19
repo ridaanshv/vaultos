@@ -1082,6 +1082,7 @@ export const api = {
       method: 'POST',
     }),
   createRemoteSession: (payload: {
+    host_id?: string;
     display_id?: string;
     fps?: number;
     mode?: 'maxxing' | 'data_saver';
@@ -1114,16 +1115,22 @@ export const api = {
     apiFetch<{ closed: boolean; session_id: string }>(`/api/remote/sessions/${encodeURIComponent(sessionId)}`, {
       method: 'DELETE',
     }),
-  getRemoteClipboard: () => apiFetch<{ text: string }>('/api/remote/clipboard'),
-  setRemoteClipboard: (text: string) =>
+  getRemoteClipboard: (hostId = 'local') =>
+    apiFetch<{ text: string }>(`/api/remote/clipboard?host_id=${encodeURIComponent(hostId)}`),
+  setRemoteClipboard: (text: string, hostId = 'local') =>
     apiFetch<{ ok: boolean; chars: number }>('/api/remote/clipboard', {
       method: 'POST',
-      body: JSON.stringify({ text }),
+      body: JSON.stringify({ text, host_id: hostId }),
     }),
-  uploadRemoteFile: async (file: File, destination: 'downloads' | 'desktop' | 'vault') => {
+  uploadRemoteFile: async (
+    file: File,
+    destination: 'downloads' | 'desktop' | 'vault',
+    hostId = 'local'
+  ) => {
     const form = new FormData();
     form.append('file', file);
     form.append('destination', destination);
+    form.append('host_id', hostId);
     return apiFetch<{ file: { name: string; destination: string; path: string; size_bytes: number } }>(
       '/api/remote/files/upload',
       { method: 'POST', body: form }
@@ -1153,6 +1160,17 @@ export interface RemoteDisplay {
   is_virtual: boolean;
 }
 
+export interface RemoteHostInfo {
+  id: string;
+  name: string;
+  is_local: boolean;
+  online: boolean;
+  os: string;
+  tailscale_ip: string;
+  displays: RemoteDisplay[];
+  connected_at: string;
+}
+
 export interface RemotePeer {
   id: string;
   name: string;
@@ -1167,11 +1185,15 @@ export interface RemotePeer {
   viewing: boolean;
   mac: string | null;
   last_seen: string;
+  agent_online?: boolean;
+  agent_id?: string | null;
 }
 
 export interface RemoteSessionInfo {
   session_id: string;
   owner_node: string;
+  host_id: string;
+  host_name: string;
   display_id: string;
   display_name: string;
   fps: number;
@@ -1197,8 +1219,11 @@ export interface RemoteStatusResponse {
   native_peer_port: number;
   engine: string;
   displays: RemoteDisplay[];
+  hosts: RemoteHostInfo[];
   sessions: RemoteSessionInfo[];
   peers: RemotePeer[];
   connect_url: string;
   qr_svg: string;
+  agent_script_url?: string;
+  agent_install_url?: string;
 }

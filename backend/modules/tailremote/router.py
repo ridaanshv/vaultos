@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
+import struct
 import time
 from typing import Any, Literal
 
@@ -11,11 +13,13 @@ from fastapi import (
     File,
     Form,
     HTTPException,
+    Query,
     Request,
     UploadFile,
     WebSocket,
     WebSocketDisconnect,
 )
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
 from core.tailscale_auth import (
@@ -28,9 +32,11 @@ from modules.tailremote.capture import capture_display_jpeg, pack_frame_packet
 router = APIRouter(prefix="/api/remote", tags=["tailremote"])
 
 _MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+_AGENT_SCRIPT_PATH = Path(__file__).resolve().parents[2] / "scripts" / "tailremote_host_agent.ps1"
 
 
 class CreateSessionRequest(BaseModel):
+    host_id: str = Field(default="local", min_length=1, max_length=128)
     display_id: str | None = None
     fps: int = Field(default=30, ge=5, le=60)
     mode: Literal["maxxing", "data_saver"] = "maxxing"
@@ -51,6 +57,7 @@ class SwitchDisplayRequest(BaseModel):
 
 class ClipboardPushRequest(BaseModel):
     text: str = Field(max_length=262_144)
+    host_id: str = Field(default="local", min_length=1, max_length=128)
 
 
 class WakePeerRequest(BaseModel):
@@ -95,8 +102,56 @@ async def refresh_remote_peers(
     _: Identity = Depends(require_admin),
 ) -> dict[str, Any]:
     svc = request.app.state.tailremote
-    peers = await svc.discover_peers(force=True)
+    raw_peers = await svc.discover_peers(force=True)
+    peers = svc._enrich_peers_with_agents(raw_peers)
     return {"peers": peers, "count": len(peers)}
+
+
+@router.get("/agent-script", response_class=PlainTextResponse)
+async def get_remote_agent_script(
+    request: Request,
+    _: Identity = Depends(require_admin),
+) -> PlainTextResponse:
+    if not _AGENT_SCRIPT_PATH.exists():
+        raise HTTPException(status_code=404, detail="TailRemote host agent script not found on server.")
+    base_url = _resolve_base_url(request).rstrip("/")
+    content = _AGENT_SCRIPT_PATH.read_text(encoding="utf-8").replace("__VAULTOS_BASE_URL__", base_url)
+    return PlainTextResponse(
+        content=content,
+        media_type="text/plain; charset=utf-8",
+        headers={"Content-Disposition": 'inline; filename="tailremote_host_agent.ps1"'},
+    )
+
+
+@router.get("/agent-install.ps1", response_class=PlainTextResponse)
+async def get_remote_agent_installer(
+    request: Request,
+    _: Identity = Depends(require_admin),
+) -> PlainTextResponse:
+    base_url = _resolve_base_url(request).rstrip("/")
+    script_url = f"{base_url}/api/remote/agent-script"
+    installer = (
+        "$ErrorActionPreference = 'Stop'\n"
+        f"$VaultUrl = '{base_url}'\n"
+        f"$ScriptUrl = '{script_url}'\n"
+        "$InstallDir = Join-Path $env:LOCALAPPDATA 'VaultOS'\n"
+        "New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null\n"
+        "$AgentPath = Join-Path $InstallDir 'tailremote_host_agent.ps1'\n"
+        "Write-Host '[VaultOS] Downloading TailRemote Host Agent from' $ScriptUrl\n"
+        "Invoke-RestMethod -Uri $ScriptUrl -OutFile $AgentPath\n"
+        "$TaskName = 'VaultOS-TailRemoteHost'\n"
+        "$ArgList = \"-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `\"$AgentPath`\" -VaultOSUrl `\"$VaultUrl`\"\"\n"
+        "$Action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $ArgList\n"
+        "$Trigger = New-ScheduledTaskTrigger -AtLogOn\n"
+        "$Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Days 365)\n"
+        "try { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue } catch {}\n"
+        "Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger -Settings $Settings -Description 'VaultOS TailRemote Host Agent' -Force | Out-Null\n"
+        "Get-CimInstance Win32_Process -Filter \"Name='powershell.exe'\" | Where-Object { $_.CommandLine -like '*tailremote_host_agent.ps1*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }\n"
+        "Start-Process -FilePath 'powershell.exe' -ArgumentList $ArgList -WindowStyle Hidden\n"
+        "Write-Host \"[VaultOS] TailRemote Host Agent installed & running on $env:COMPUTERNAME!\"\n"
+        "Write-Host \"[VaultOS] Open $VaultUrl/remote on any device to view & control $env:COMPUTERNAME.\"\n"
+    )
+    return PlainTextResponse(content=installer, media_type="text/plain; charset=utf-8")
 
 
 @router.get("/displays/{display_id}/modes")
@@ -130,6 +185,7 @@ async def create_remote_session(
             mode=body.mode,
             view_only=body.view_only,
             show_cursor=body.show_cursor,
+            host_id=body.host_id,
         )
         return {"session": session.to_dict()}
     except FileNotFoundError as exc:
@@ -167,6 +223,24 @@ async def update_remote_stream(
             view_only=body.view_only,
             show_cursor=body.show_cursor,
         )
+        if sess.host_id != "local":
+            agent = svc.get_agent(sess.host_id)
+            if agent is not None and agent.active_session_id == session_id:
+                max_w, max_h, quality, eff_fps = svc.stream_params_for(sess)
+                await svc.send_agent_json(
+                    agent,
+                    {
+                        "type": "update-stream",
+                        "session_id": session_id,
+                        "fps": eff_fps,
+                        "max_w": max_w,
+                        "max_h": max_h,
+                        "quality": quality,
+                        "mode": sess.mode,
+                        "view_only": sess.view_only,
+                        "show_cursor": sess.show_cursor,
+                    },
+                )
         return {"session": sess.to_dict()}
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -182,6 +256,17 @@ async def switch_remote_display(
     svc = request.app.state.tailremote
     try:
         sess = svc.switch_display(session_id=session_id, display_id=body.display_id)
+        if sess.host_id != "local":
+            agent = svc.get_agent(sess.host_id)
+            if agent is not None and agent.active_session_id == session_id:
+                await svc.send_agent_json(
+                    agent,
+                    {
+                        "type": "switch-display",
+                        "session_id": session_id,
+                        "display_id": sess.display.id,
+                    },
+                )
         return {"session": sess.to_dict()}
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -203,10 +288,17 @@ async def delete_remote_session(
 @router.get("/clipboard")
 async def pull_host_clipboard(
     request: Request,
+    host_id: str = Query(default="local", min_length=1, max_length=128),
     _: Identity = Depends(require_admin),
 ) -> dict[str, Any]:
     svc = request.app.state.tailremote
-    return {"text": svc.get_host_clipboard()}
+    try:
+        text = await svc.get_clipboard(host_id=host_id)
+        return {"text": text}
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @router.post("/clipboard")
@@ -217,8 +309,10 @@ async def push_host_clipboard(
 ) -> dict[str, Any]:
     svc = request.app.state.tailremote
     try:
-        await svc.set_host_clipboard(body.text)
+        await svc.set_clipboard(body.text, host_id=body.host_id)
         return {"ok": True, "chars": len(body.text)}
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
@@ -230,6 +324,7 @@ async def upload_remote_file(
     request: Request,
     file: UploadFile = File(...),
     destination: Literal["downloads", "desktop", "vault"] = Form(default="downloads"),
+    host_id: str = Form(default="local"),
     _: Identity = Depends(require_admin),
 ) -> dict[str, Any]:
     svc = request.app.state.tailremote
@@ -242,14 +337,19 @@ async def upload_remote_file(
         if len(buf) > _MAX_UPLOAD_BYTES:
             raise HTTPException(status_code=413, detail="Uploaded file exceeds 50 MB limit.")
     try:
-        saved = await svc.save_dropped_file(
+        saved = await svc.drop_file(
             filename=file.filename or "drop.bin",
             data=bytes(buf),
             destination=destination,
+            host_id=host_id,
         )
         return {"file": saved}
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     except (ValueError, PermissionError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @router.post("/wake")
@@ -267,6 +367,115 @@ async def wake_remote_peer(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
+@router.websocket("/agent/ws")
+async def remote_host_agent_ws(websocket: WebSocket) -> None:
+    identity = await authenticate_websocket_admin(websocket)
+    svc = websocket.app.state.tailremote
+    await websocket.accept()
+
+    agent = None
+    fps_window_start = time.monotonic()
+    fps_window_frames = 0
+    try:
+        raw_hello = await asyncio.wait_for(websocket.receive_text(), timeout=10.0)
+        hello = json.loads(raw_hello)
+        if not isinstance(hello, dict) or hello.get("type") != "hello":
+            await websocket.close(code=1008, reason="Expected hello registration message.")
+            return
+
+        hostname = str(hello.get("hostname") or identity.node_id or "remote-pc").strip()[:64]
+        node_key = str(hello.get("node_id") or identity.node_id or hostname).strip()[:64]
+        os_name = str(hello.get("os") or "windows").strip()[:32]
+        displays_raw = hello.get("displays") if isinstance(hello.get("displays"), list) else []
+        agent = svc.register_agent(
+            node_id=node_key,
+            hostname=hostname,
+            tailscale_ip=identity.tailscale_ip or "",
+            os_name=os_name,
+            displays_raw=displays_raw,
+            ws=websocket,
+        )
+        await svc.send_agent_json(
+            agent,
+            {"type": "registered", "agent_id": agent.agent_id, "hostname": agent.hostname},
+        )
+
+        while True:
+            msg = await websocket.receive()
+            if msg["type"] == "websocket.disconnect":
+                break
+            now = time.monotonic()
+            agent.last_seen_mono = now
+
+            raw_bytes = msg.get("bytes")
+            if raw_bytes is not None:
+                if len(raw_bytes) >= 14 and raw_bytes[:2] == b"TR":
+                    viewer_ws = agent.active_viewer_ws
+                    sid = agent.active_session_id
+                    if viewer_ws is not None and sid:
+                        sess = svc.get_session(sid)
+                        if sess is not None and sess.connected:
+                            _, fw, fh, _seq, enc_ms = struct.unpack("<2sHHII", raw_bytes[:14])
+                            sess.last_activity_mono = now
+                            sess.frames_encoded += 1
+                            sess.bytes_sent += len(raw_bytes)
+                            sess.width = fw
+                            sess.height = fh
+                            sess.avg_encode_ms = (
+                                float(enc_ms)
+                                if sess.frames_encoded == 1
+                                else (sess.avg_encode_ms * 0.8 + float(enc_ms) * 0.2)
+                            )
+                            fps_window_frames += 1
+                            if now - fps_window_start >= 1.0:
+                                sess.capture_fps = fps_window_frames / (now - fps_window_start)
+                                fps_window_start = now
+                                fps_window_frames = 0
+                            try:
+                                await viewer_ws.send_bytes(raw_bytes)
+                            except Exception:
+                                agent.active_viewer_ws = None
+                continue
+
+            raw_text = msg.get("text")
+            if not raw_text:
+                continue
+            try:
+                obj = json.loads(raw_text)
+            except Exception:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            mtype = obj.get("type")
+            if mtype == "ping":
+                await svc.send_agent_json(agent, {"type": "pong"})
+            elif mtype == "rpc-result":
+                rpc_id = str(obj.get("id") or "")
+                svc.resolve_agent_rpc(
+                    agent,
+                    rpc_id=rpc_id,
+                    ok=bool(obj.get("ok", False)),
+                    data=obj.get("data") if isinstance(obj.get("data"), dict) else {},
+                    error=str(obj.get("error") or "") or None,
+                )
+            elif mtype == "displays-updated":
+                dlist = obj.get("displays")
+                if isinstance(dlist, list):
+                    svc.update_agent_displays(agent, dlist)
+            elif mtype == "display-changed":
+                viewer_ws = agent.active_viewer_ws
+                if viewer_ws is not None:
+                    try:
+                        await viewer_ws.send_text(raw_text)
+                    except Exception:
+                        agent.active_viewer_ws = None
+    except (WebSocketDisconnect, asyncio.TimeoutError, json.JSONDecodeError):
+        pass
+    finally:
+        if agent is not None:
+            svc.unregister_agent(agent.agent_id, ws=websocket)
+
+
 @router.websocket("/ws/{session_id}")
 async def remote_desktop_ws(websocket: WebSocket, session_id: str) -> None:
     identity = await authenticate_websocket_admin(websocket)
@@ -277,6 +486,106 @@ async def remote_desktop_ws(websocket: WebSocket, session_id: str) -> None:
         return
     if session.connected:
         await websocket.close(code=1008, reason="TailRemote session is already connected.")
+        return
+
+    if session.host_id != "local":
+        agent = svc.get_agent(session.host_id)
+        if agent is None:
+            await websocket.close(code=1008, reason="Remote host agent is offline.")
+            return
+        await websocket.accept()
+        session.connected = True
+        session.last_activity_mono = time.monotonic()
+        agent.active_session_id = session_id
+        agent.active_viewer_ws = websocket
+
+        max_w, max_h, quality, eff_fps = svc.stream_params_for(session)
+        await svc.send_agent_json(
+            agent,
+            {
+                "type": "start-stream",
+                "session_id": session_id,
+                "display_id": session.display.id,
+                "fps": eff_fps,
+                "max_w": max_w,
+                "max_h": max_h,
+                "quality": quality,
+                "mode": session.mode,
+                "show_cursor": session.show_cursor,
+                "view_only": session.view_only,
+            },
+        )
+
+        stop_relay = asyncio.Event()
+
+        async def _stats_pusher() -> None:
+            while not stop_relay.is_set() and session.connected:
+                await asyncio.sleep(1.0)
+                if stop_relay.is_set() or not session.connected:
+                    break
+                if svc.get_agent(session.host_id) is not agent:
+                    try:
+                        await websocket.close(code=1011, reason="Remote host agent disconnected.")
+                    except Exception:
+                        pass
+                    break
+                try:
+                    await websocket.send_text(json.dumps({"type": "stats", "session": session.to_dict()}))
+                except Exception:
+                    break
+
+        stats_task = asyncio.create_task(_stats_pusher())
+        try:
+            while True:
+                msg = await websocket.receive()
+                if msg["type"] == "websocket.disconnect":
+                    break
+                session.last_activity_mono = time.monotonic()
+                if svc.get_agent(session.host_id) is not agent:
+                    break
+                raw_bytes = msg.get("bytes")
+                if raw_bytes is not None:
+                    if not session.view_only:
+                        await svc.send_agent_bytes(agent, raw_bytes)
+                    continue
+                raw_text = msg.get("text")
+                if raw_text is None:
+                    continue
+                if raw_text in {"video-ready", "request-keyframe"}:
+                    await svc.send_agent_json(agent, {"type": raw_text})
+                    continue
+                if raw_text.startswith("{"):
+                    try:
+                        obj = json.loads(raw_text)
+                    except Exception:
+                        continue
+                    if not isinstance(obj, dict):
+                        continue
+                    mtype = obj.get("type")
+                    if mtype == "release-all":
+                        await svc.send_agent_json(agent, {"type": "release-all"})
+                    elif mtype == "set-view-only":
+                        vo = bool(obj.get("view_only", True))
+                        session.view_only = vo
+                        await svc.send_agent_json(agent, {"type": "set-view-only", "view_only": vo})
+                    elif not session.view_only:
+                        await svc.send_agent_json(agent, obj)
+        except WebSocketDisconnect:
+            pass
+        finally:
+            stop_relay.set()
+            session.connected = False
+            session.last_activity_mono = time.monotonic()
+            stats_task.cancel()
+            try:
+                await stats_task
+            except asyncio.CancelledError:
+                pass
+            if agent.active_session_id == session_id:
+                agent.active_session_id = None
+                agent.active_viewer_ws = None
+                await svc.send_agent_json(agent, {"type": "stop-stream", "session_id": session_id})
+                await svc.send_agent_json(agent, {"type": "release-all"})
         return
 
     await websocket.accept()

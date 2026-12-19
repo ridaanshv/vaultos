@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   api,
   type RemoteDisplay,
+  type RemoteHostInfo,
   type RemotePeer,
   type RemoteSessionInfo,
   type RemoteStatusResponse,
@@ -52,12 +53,15 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ isAdmin, onDataM
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  const [selectedHostId, setSelectedHostId] = useState<string>('local');
   const [selectedDisplayId, setSelectedDisplayId] = useState<string>('');
   const [streamMode, setStreamMode] = useState<'maxxing' | 'data_saver'>('maxxing');
   const [fps, setFps] = useState<number>(30);
   const [showCursor, setShowCursor] = useState<boolean>(true);
   const [viewOnly, setViewOnly] = useState<boolean>(true);
   const [fitMode, setFitMode] = useState<'fit' | 'actual'>('fit');
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const [fsHudVisible, setFsHudVisible] = useState<boolean>(true);
 
   const [connState, setConnState] = useState<ConnState>('idle');
   const [activeSession, setActiveSession] = useState<RemoteSessionInfo | null>(null);
@@ -74,10 +78,13 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ isAdmin, onDataM
   const [refreshingPeers, setRefreshingPeers] = useState(false);
 
   const [qrOpen, setQrOpen] = useState(false);
+  const [setupOpen, setSetupOpen] = useState(false);
   const qrDialogRef = useRef<HTMLDialogElement>(null);
+  const setupDialogRef = useRef<HTMLDialogElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const nativeFsActiveRef = useRef<boolean>(false);
 
   const wsRef = useRef<WebSocket | null>(null);
   const bridgeRef = useRef<RemoteInputBridge | null>(null);
@@ -100,6 +107,7 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ isAdmin, onDataM
   }, [viewOnly]);
 
   useDialogLightDismiss(qrDialogRef, () => setQrOpen(false));
+  useDialogLightDismiss(setupDialogRef, () => setSetupOpen(false));
 
   useEffect(() => {
     const dialog = qrDialogRef.current;
@@ -107,6 +115,17 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ isAdmin, onDataM
     if (qrOpen && !dialog.open) dialog.showModal();
     else if (!qrOpen && dialog.open) dialog.close();
   }, [qrOpen]);
+
+  useEffect(() => {
+    const dialog = setupDialogRef.current;
+    if (!dialog) return;
+    if (setupOpen && !dialog.open) dialog.showModal();
+    else if (!setupOpen && dialog.open) dialog.close();
+  }, [setupOpen]);
+
+  const hosts: RemoteHostInfo[] = status?.hosts ?? [];
+  const selectedHost = hosts.find((h) => h.id === selectedHostId) ?? hosts[0] ?? null;
+  const availableDisplays: RemoteDisplay[] = selectedHost?.displays ?? status?.displays ?? [];
 
   const loadStatus = useCallback(async () => {
     if (!isAdmin) {
@@ -118,9 +137,16 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ isAdmin, onDataM
     try {
       const data = await api.getRemoteStatus();
       setStatus(data);
-      setSelectedDisplayId((prev) => {
-        if (prev && data.displays.some((d) => d.id === prev)) return prev;
-        return data.displays[0]?.id ?? '';
+      const nextHosts = data.hosts ?? [];
+      setSelectedHostId((prevHost) => {
+        const hostObj = nextHosts.find((h) => h.id === prevHost) ?? nextHosts[0];
+        const nextHostId = hostObj?.id ?? 'local';
+        const dispList = hostObj?.displays ?? data.displays ?? [];
+        setSelectedDisplayId((prevDisp) => {
+          if (prevDisp && dispList.some((d) => d.id === prevDisp)) return prevDisp;
+          return dispList[0]?.id ?? '';
+        });
+        return nextHostId;
       });
       if (data.same_device && !sameDeviceInitRef.current) {
         sameDeviceInitRef.current = true;
@@ -189,12 +215,45 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ isAdmin, onDataM
     return () => {
       window.removeEventListener('blur', onWindowBlur);
       window.removeEventListener('pagehide', onPageHide);
+      document.body.style.overflow = '';
       void disconnect(true);
     };
   }, [disconnect]);
 
-  const connect = async () => {
+  useEffect(() => {
+    const onFsChange = () => {
+      if (!document.fullscreenElement && nativeFsActiveRef.current) {
+        nativeFsActiveRef.current = false;
+        setIsFullscreen(false);
+        document.body.style.overflow = '';
+      }
+    };
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && isFullscreen && connState !== 'connected') {
+        setIsFullscreen(false);
+        document.body.style.overflow = '';
+        if (document.fullscreenElement) {
+          void document.exitFullscreen().catch(() => {});
+        }
+      }
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    window.addEventListener('keydown', onEsc);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      window.removeEventListener('keydown', onEsc);
+    };
+  }, [isFullscreen, connState]);
+
+  const connect = async (
+    overrideHostId?: string,
+    overrideDisplayId?: string,
+    overrideViewOnly?: boolean
+  ) => {
     if (!isAdmin) return;
+    const targetHostId = overrideHostId ?? selectedHostId;
+    const targetDisplayId = overrideDisplayId ?? selectedDisplayId;
+    const targetViewOnly = overrideViewOnly ?? viewOnly;
     setError(null);
     setNotice(null);
     await disconnect(true);
@@ -206,10 +265,11 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ isAdmin, onDataM
 
     try {
       const created = await api.createRemoteSession({
-        display_id: selectedDisplayId || undefined,
+        host_id: targetHostId,
+        display_id: targetDisplayId || undefined,
         fps,
         mode: streamMode,
-        view_only: viewOnly,
+        view_only: targetViewOnly,
         show_cursor: showCursor,
       });
       const sess = created.session;
@@ -237,10 +297,11 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ isAdmin, onDataM
 
       ws.onopen = () => {
         setConnState('connected');
+        const label = sess.host_name ? `${sess.host_name} / ${sess.display_name}` : sess.display_name;
         setNotice(
           viewOnlyRef.current
-            ? `Connected to ${sess.display_name} in View-Only mode.`
-            : `Connected to ${sess.display_name} with interactive control.`
+            ? `Connected to ${label} in View-Only mode.`
+            : `Connected to ${label} with interactive control.`
         );
         onDataMutated();
       };
@@ -357,6 +418,20 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ isAdmin, onDataM
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update live stream settings.');
+    }
+  };
+
+  const handleHostChange = async (nextHostId: string, autoConnect = false) => {
+    await disconnect(true);
+    setSelectedHostId(nextHostId);
+    const nextHost = hosts.find((h) => h.id === nextHostId);
+    const nextDispId = nextHost?.displays[0]?.id ?? '';
+    setSelectedDisplayId(nextDispId);
+    const nextVo = nextHostId === 'local' && Boolean(status?.same_device);
+    setViewOnly(nextVo);
+    viewOnlyRef.current = nextVo;
+    if (autoConnect && nextDispId) {
+      await connect(nextHostId, nextDispId, nextVo);
     }
   };
 
@@ -477,11 +552,15 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ isAdmin, onDataM
   const handlePullClipboard = async () => {
     setError(null);
     try {
-      const res = await api.getRemoteClipboard();
+      const res = await api.getRemoteClipboard(selectedHostId);
       if (navigator.clipboard?.writeText && res.text) {
         await navigator.clipboard.writeText(res.text);
       }
-      setNotice(res.text ? `Pulled ${res.text.length} chars from host clipboard.` : 'Host clipboard is empty.');
+      setNotice(
+        res.text
+          ? `Pulled ${res.text.length} chars from ${selectedHost?.name ?? 'host'} clipboard.`
+          : `${selectedHost?.name ?? 'Host'} clipboard is empty.`
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to pull host clipboard.');
     }
@@ -498,8 +577,8 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ isAdmin, onDataM
         setNotice('Clipboard text is empty. Enter text in the box or copy text first.');
         return;
       }
-      const res = await api.setRemoteClipboard(text);
-      setNotice(`Pushed ${res.chars} chars to host clipboard.`);
+      const res = await api.setRemoteClipboard(text, selectedHostId);
+      setNotice(`Pushed ${res.chars} chars to ${selectedHost?.name ?? 'host'} clipboard.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to push to host clipboard.');
     }
@@ -509,7 +588,7 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ isAdmin, onDataM
     e.preventDefault();
     if (!unicodeText.trim() || connState !== 'connected' || viewOnly) return;
     bridgeRef.current?.sendUnicodeText(unicodeText);
-    setNotice(`Typed ${unicodeText.length} Unicode characters on host.`);
+    setNotice(`Typed ${unicodeText.length} Unicode characters on ${selectedHost?.name ?? 'host'}.`);
     setUnicodeText('');
   };
 
@@ -520,10 +599,10 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ isAdmin, onDataM
     try {
       const names: string[] = [];
       for (const f of Array.from(files)) {
-        const res = await api.uploadRemoteFile(f, dropDest);
+        const res = await api.uploadRemoteFile(f, dropDest, selectedHostId);
         names.push(res.file.name);
       }
-      setNotice(`Transferred ${names.join(', ')} to ${dropDest}.`);
+      setNotice(`Transferred ${names.join(', ')} to ${selectedHost?.name ?? 'host'} (${dropDest}).`);
       onDataMutated();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'File transfer failed.');
@@ -558,15 +637,42 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ isAdmin, onDataM
     }
   };
 
-  const handleFullscreen = () => {
+  const enterFullscreen = () => {
+    setIsFullscreen(true);
+    setFsHudVisible(true);
+    document.body.style.overflow = 'hidden';
     const el = stageRef.current;
-    if (!el) return;
-    if (document.fullscreenElement) {
-      void document.exitFullscreen();
-    } else {
-      void el.requestFullscreen?.();
+    if (el && typeof el.requestFullscreen === 'function') {
+      Promise.resolve(el.requestFullscreen())
+        .then(() => {
+          nativeFsActiveRef.current = true;
+        })
+        .catch(() => {
+          nativeFsActiveRef.current = false;
+        });
     }
   };
+
+  const exitFullscreen = () => {
+    setIsFullscreen(false);
+    document.body.style.overflow = '';
+    nativeFsActiveRef.current = false;
+    if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
+      void document.exitFullscreen().catch(() => {});
+    }
+  };
+
+  const handleFullscreen = () => {
+    if (isFullscreen || document.fullscreenElement) {
+      exitFullscreen();
+    } else {
+      enterFullscreen();
+    }
+  };
+
+  const installUrl = status?.agent_install_url || `${window.location.origin}/api/remote/agent-install.ps1`;
+  const scriptUrl = status?.agent_script_url || `${window.location.origin}/api/remote/agent-script`;
+  const installCommand = `irm "${installUrl}" | iex`;
 
   if (!isAdmin) {
     return (
@@ -594,6 +700,9 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ isAdmin, onDataM
           </p>
         </div>
         <div className="header-actions">
+          <button type="button" className="btn" onClick={() => setSetupOpen(true)} disabled={!status}>
+            <MonitorIcon size={15} /> Add Another PC
+          </button>
           <button type="button" className="btn" onClick={() => setQrOpen(true)} disabled={!status}>
             <QrIcon size={15} /> QR Handoff
           </button>
@@ -603,7 +712,7 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ isAdmin, onDataM
         </div>
       </div>
 
-      {status?.same_device && (
+      {status?.same_device && selectedHostId === 'local' && (
         <div className="notice-bar" role="status">
           <strong>Same-device session detected:</strong> TailRemote defaults to <code>View-Only</code> on the host PC to prevent recursive clicks. Open{' '}
           <span className="mono">{status.connect_url}</span> from your phone, tablet, or second PC for full control, or switch to Interactive below.
@@ -652,12 +761,26 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ isAdmin, onDataM
         <div className="remote-toolbar">
           <select
             className="select"
+            aria-label="Target host device"
+            value={selectedHostId}
+            onChange={(e) => void handleHostChange(e.target.value, false)}
+            style={{ maxWidth: 230 }}
+          >
+            {hosts.map((h) => (
+              <option key={h.id} value={h.id}>
+                {h.name} {h.is_local ? '(This Server)' : '(Remote Agent)'}
+              </option>
+            ))}
+          </select>
+
+          <select
+            className="select"
             aria-label="Target host display"
             value={selectedDisplayId}
             onChange={(e) => void handleDisplayChange(e.target.value)}
-            style={{ maxWidth: 260 }}
+            style={{ maxWidth: 240 }}
           >
-            {(status?.displays ?? []).map((d) => (
+            {availableDisplays.map((d) => (
               <option key={d.id} value={d.id}>
                 {d.name} ({d.pixel_width}x{d.pixel_height} @{d.refresh_rate}Hz)
               </option>
@@ -740,14 +863,14 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ isAdmin, onDataM
           </button>
 
           <button type="button" className="btn btn-sm" onClick={handleFullscreen}>
-            Fullscreen
+            {isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
           </button>
         </div>
 
         <div
           ref={stageRef}
           tabIndex={0}
-          className={`remote-stage ${dragHover ? 'remote-stage-drop' : ''}`}
+          className={`remote-stage ${dragHover ? 'remote-stage-drop' : ''} ${isFullscreen ? 'remote-stage-fullscreen' : ''}`}
           aria-label="Remote desktop screen stage"
           onKeyDown={handleStageKeyDown}
           onKeyUp={handleStageKeyUp}
@@ -763,6 +886,47 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ isAdmin, onDataM
             void handleUploadFiles(e.dataTransfer.files);
           }}
         >
+          {isFullscreen && (
+            <div className="remote-fs-hud" role="toolbar" aria-label="Fullscreen remote controls">
+              {fsHudVisible ? (
+                <>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${!viewOnly ? 'btn-primary' : ''}`}
+                    onClick={() => {
+                      const nextVo = !viewOnly;
+                      setViewOnly(nextVo);
+                      void applyLiveStreamUpdate({ view_only: nextVo });
+                    }}
+                  >
+                    Control: {viewOnly ? 'View-Only' : 'Interactive'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setFitMode((m) => (m === 'fit' ? 'actual' : 'fit'))}
+                  >
+                    Zoom: {fitMode === 'fit' ? 'Fit' : '100%'}
+                  </button>
+                  <button type="button" className="btn btn-sm" onClick={() => setFsHudVisible(false)}>
+                    Hide HUD
+                  </button>
+                  {connState === 'connected' && (
+                    <button type="button" className="btn btn-sm" onClick={() => void disconnect()}>
+                      Disconnect
+                    </button>
+                  )}
+                  <button type="button" className="btn btn-sm btn-primary" onClick={exitFullscreen}>
+                    Exit Fullscreen
+                  </button>
+                </>
+              ) : (
+                <button type="button" className="btn btn-sm btn-primary" onClick={() => setFsHudVisible(true)}>
+                  Controls
+                </button>
+              )}
+            </div>
+          )}
           <canvas
             ref={canvasRef}
             className={`remote-canvas ${fitMode === 'actual' ? 'remote-canvas-actual' : ''}`}
@@ -781,8 +945,8 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ isAdmin, onDataM
               <MonitorIcon size={28} />
               <strong>
                 {connState === 'connecting'
-                  ? 'Opening live desktop stream...'
-                  : 'Ready to stream this Windows desktop'}
+                  ? `Opening live desktop stream to ${selectedHost?.name ?? 'host'}...`
+                  : `Ready to stream ${selectedHost?.name ?? 'this Windows desktop'}`}
               </strong>
               <span className="panel-meta">
                 Click Connect above to start streaming, or drop files anywhere here to upload directly to the host.
@@ -931,7 +1095,7 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ isAdmin, onDataM
                   <th>Host</th>
                   <th>OS</th>
                   <th>Tailnet Path</th>
-                  <th>Native :7443</th>
+                  <th>Remote Host</th>
                   <th>Action</th>
                 </tr>
               </thead>
@@ -949,16 +1113,36 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ isAdmin, onDataM
                       </span>
                     </td>
                     <td>
-                      {peer.native_online ? (
+                      {peer.agent_online ? (
+                        <span className="tag-box tag-ok">Agent: ONLINE</span>
+                      ) : peer.native_online ? (
                         <span className="tag-box tag-accent">
-                          ONLINE {peer.latency_ms ? `(${peer.latency_ms} ms)` : ''}
+                          Native :7443 {peer.latency_ms ? `(${peer.latency_ms} ms)` : ''}
                         </span>
                       ) : (
-                        <span className="panel-meta">Not running</span>
+                        <span className="panel-meta">Agent not installed</span>
                       )}
                     </td>
                     <td>
                       <div className="btn-row">
+                        {peer.agent_online && peer.agent_id && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-primary"
+                            onClick={() => void handleHostChange(peer.agent_id!, true)}
+                          >
+                            Connect
+                          </button>
+                        )}
+                        {!peer.agent_online && peer.online && peer.os === 'windows' && (
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => setSetupOpen(true)}
+                          >
+                            Setup Agent
+                          </button>
+                        )}
                         {peer.native_online && peer.native_url && (
                           <a
                             className="btn btn-sm btn-primary"
@@ -987,6 +1171,63 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ isAdmin, onDataM
           </div>
         )}
       </section>
+
+      <dialog
+        ref={setupDialogRef}
+        className="vault-dialog"
+        aria-labelledby="remote-setup-title"
+        onClose={() => setSetupOpen(false)}
+        {...({ closedby: 'any' } as Record<string, string>)}
+      >
+        <div className="dialog-head">
+          <h2 id="remote-setup-title" className="dialog-title">
+            <MonitorIcon size={16} /> Connect Another Windows PC
+          </h2>
+          <button type="button" className="btn btn-sm" onClick={() => setSetupOpen(false)}>
+            <CloseIcon size={14} /> Close
+          </button>
+        </div>
+        <div className="dialog-body">
+          <p className="panel-meta" style={{ margin: 0 }}>
+            Run this one-line PowerShell command once on any Windows PC on your Tailnet (for example, <strong>rids-minipc</strong>). No Python, Node.js, or firewall changes required — it installs a silent background agent that auto-connects to VaultOS on sign-in.
+          </p>
+          <div className="inline-form">
+            <input
+              className="input mono"
+              readOnly
+              value={installCommand}
+              aria-label="PowerShell install command"
+            />
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => {
+                if (navigator.clipboard?.writeText) {
+                  void navigator.clipboard.writeText(installCommand);
+                  setNotice('Copied PowerShell installer command to clipboard.');
+                }
+              }}
+            >
+              Copy Command
+            </button>
+          </div>
+          <div className="btn-row">
+            <a className="btn btn-sm" href={scriptUrl} target="_blank" rel="noreferrer">
+              View Agent Script (.ps1)
+            </a>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => {
+                setSetupOpen(false);
+                void loadStatus();
+              }}
+            >
+              <RefreshIcon size={13} /> Refresh Connected Hosts
+            </button>
+          </div>
+        </div>
+      </dialog>
 
       <dialog
         ref={qrDialogRef}

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import ctypes
 from ctypes import wintypes
 from dataclasses import dataclass, field
@@ -8,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
 import sys
 import time
 from typing import Any, Callable, Literal
@@ -31,10 +33,71 @@ DropDestination = Literal["downloads", "desktop", "vault"]
 
 _MAX_CLIPBOARD_CHARS = 262_144
 _MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+_MAX_RELAY_UPLOAD_BYTES = 25 * 1024 * 1024
 _DESKTOP_OS = {"windows", "macos", "linux"}
 _SAFE_DNS_RE = re.compile(r"^[A-Za-z0-9.-]+$")
 _MAC_RE = re.compile(r"^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$")
 _INVALID_WIN_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+
+def _display_from_dict(raw: dict[str, Any], idx: int = 0) -> DisplayInfo:
+    bounds = raw.get("bounds") if isinstance(raw.get("bounds"), dict) else {}
+    left = int(raw.get("left", bounds.get("x", 0)))
+    top = int(raw.get("top", bounds.get("y", 0)))
+    pw = max(1, int(raw.get("pixel_width", raw.get("width", bounds.get("width", 1920)))))
+    ph = max(1, int(raw.get("pixel_height", raw.get("height", bounds.get("height", 1080)))))
+    right = int(raw.get("right", left + pw))
+    bottom = int(raw.get("bottom", top + ph))
+    w = max(1, int(raw.get("width", right - left)))
+    h = max(1, int(raw.get("height", bottom - top)))
+    refresh = int(raw.get("refresh_rate", raw.get("refresh_hz", 60)) or 60)
+    dpi = int(raw.get("dpi", round(float(raw.get("scale_factor", 1.0) or 1.0) * 96)) or 96)
+    is_primary = bool(raw.get("primary", raw.get("is_primary", idx == 0)))
+    return DisplayInfo(
+        id=str(raw.get("id") or f"DISPLAY{idx + 1}"),
+        name=str(raw.get("name") or f"Display {idx + 1}"),
+        left=left,
+        top=top,
+        right=right,
+        bottom=bottom,
+        width=w,
+        height=h,
+        pixel_width=pw,
+        pixel_height=ph,
+        refresh_rate=refresh,
+        dpi=dpi,
+        primary=is_primary,
+        is_virtual=bool(raw.get("is_virtual", False)),
+    )
+
+
+@dataclass
+class RemoteAgentConn:
+    agent_id: str
+    node_id: str
+    hostname: str
+    tailscale_ip: str
+    os: str
+    displays: list[DisplayInfo]
+    ws: Any
+    connected_at: str = field(default_factory=now_ist_iso)
+    last_seen_mono: float = field(default_factory=time.monotonic)
+    active_session_id: str | None = None
+    active_viewer_ws: Any = None
+    pending_rpcs: dict[str, asyncio.Future[Any]] = field(default_factory=dict)
+    send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    def to_host_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.agent_id,
+            "name": self.hostname,
+            "is_local": False,
+            "online": True,
+            "os": self.os,
+            "tailscale_ip": self.tailscale_ip,
+            "displays": [d.to_dict() for d in self.displays],
+            "connected_at": self.connected_at,
+        }
 
 
 @dataclass
@@ -48,6 +111,8 @@ class RemoteSession:
     view_only: bool
     show_cursor: bool
     input_ctrl: RemoteInputController
+    host_id: str = "local"
+    host_name: str = ""
     created_at: str = field(default_factory=now_ist_iso)
     last_activity_mono: float = field(default_factory=time.monotonic)
     connected: bool = False
@@ -64,6 +129,8 @@ class RemoteSession:
         return {
             "session_id": self.session_id,
             "owner_node": self.owner_node,
+            "host_id": self.host_id,
+            "host_name": self.host_name,
             "display_id": self.display.id,
             "display_name": self.display.name,
             "fps": self.fps,
@@ -191,6 +258,7 @@ class TailRemoteService:
         self.home_vault = home_vault
         self._input_sink_factory = input_sink_factory
         self._sessions: dict[str, RemoteSession] = {}
+        self._remote_agents: dict[str, RemoteAgentConn] = {}
         self._peers_cache: tuple[float, list[dict[str, Any]]] | None = None
         self._cached_peer_macs: dict[str, dict[str, Any]] = {}
         self._mem_clipboard: str = ""
@@ -198,14 +266,159 @@ class TailRemoteService:
     def list_displays(self) -> list[DisplayInfo]:
         return enumerate_displays()
 
-    def get_display(self, display_id: str | None) -> DisplayInfo:
-        displays = self.list_displays()
+    def get_display(self, display_id: str | None, host_id: str = "local") -> DisplayInfo:
+        if host_id != "local":
+            agent = self._remote_agents.get(host_id)
+            if agent is None:
+                raise FileNotFoundError(f"Remote host '{host_id}' is not connected.")
+            displays = agent.displays
+        else:
+            displays = self.list_displays()
         if display_id:
             for d in displays:
                 if d.id == display_id:
                     return d
             raise FileNotFoundError(f"Display '{display_id}' is not available.")
         return displays[0]
+
+    def register_agent(
+        self,
+        *,
+        node_id: str,
+        hostname: str,
+        tailscale_ip: str,
+        os_name: str,
+        displays_raw: list[dict[str, Any]] | None,
+        ws: Any,
+    ) -> RemoteAgentConn:
+        clean_node = (node_id or hostname or uuid.uuid4().hex[:8]).strip()
+        agent_id = f"agent:{clean_node}"
+        old = self._remote_agents.get(agent_id)
+        if old is not None and old.ws is not ws:
+            for fut in old.pending_rpcs.values():
+                if not fut.done():
+                    fut.set_exception(RuntimeError("Remote host agent reconnected."))
+            old.pending_rpcs.clear()
+
+        parsed: list[DisplayInfo] = []
+        if isinstance(displays_raw, list):
+            for idx, item in enumerate(displays_raw):
+                if isinstance(item, dict):
+                    parsed.append(_display_from_dict(item, idx))
+        if not parsed:
+            parsed = [_display_from_dict({}, 0)]
+
+        conn = RemoteAgentConn(
+            agent_id=agent_id,
+            node_id=clean_node,
+            hostname=(hostname or clean_node).strip(),
+            tailscale_ip=(tailscale_ip or "").strip(),
+            os=(os_name or "windows").strip().lower(),
+            displays=parsed,
+            ws=ws,
+        )
+        self._remote_agents[agent_id] = conn
+        return conn
+
+    def update_agent_displays(self, agent: RemoteAgentConn, displays_raw: list[dict[str, Any]]) -> list[DisplayInfo]:
+        parsed = [_display_from_dict(item, idx) for idx, item in enumerate(displays_raw) if isinstance(item, dict)]
+        if parsed:
+            agent.displays = parsed
+        return agent.displays
+
+    def unregister_agent(self, agent_id: str, ws: Any = None) -> None:
+        existing = self._remote_agents.get(agent_id)
+        if existing is None:
+            return
+        if ws is not None and existing.ws is not ws:
+            return
+        self._remote_agents.pop(agent_id, None)
+        for fut in existing.pending_rpcs.values():
+            if not fut.done():
+                fut.set_exception(RuntimeError("Remote host agent disconnected."))
+        existing.pending_rpcs.clear()
+        for sess in self._sessions.values():
+            if sess.host_id == agent_id:
+                sess.connected = False
+
+    def get_agent(self, host_id: str) -> RemoteAgentConn | None:
+        return self._remote_agents.get(host_id)
+
+    async def send_agent_json(self, agent: RemoteAgentConn, payload: dict[str, Any]) -> bool:
+        try:
+            async with agent.send_lock:
+                await agent.ws.send_text(json.dumps(payload))
+            return True
+        except Exception:
+            return False
+
+    async def send_agent_bytes(self, agent: RemoteAgentConn, data: bytes) -> bool:
+        try:
+            async with agent.send_lock:
+                await agent.ws.send_bytes(data)
+            return True
+        except Exception:
+            return False
+
+    async def call_agent_rpc(
+        self,
+        host_id: str,
+        action: str,
+        payload: dict[str, Any],
+        timeout: float = 10.0,
+    ) -> dict[str, Any]:
+        agent = self._remote_agents.get(host_id)
+        if agent is None:
+            raise FileNotFoundError(f"Remote host '{host_id}' is not connected.")
+        rpc_id = uuid.uuid4().hex[:12]
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[Any] = loop.create_future()
+        agent.pending_rpcs[rpc_id] = fut
+        try:
+            sent = await self.send_agent_json(agent, {"type": "rpc", "id": rpc_id, "action": action, **payload})
+            if not sent:
+                raise RuntimeError(f"Failed to send '{action}' to remote host '{agent.hostname}'.")
+            result = await asyncio.wait_for(fut, timeout=timeout)
+            return result if isinstance(result, dict) else {"result": result}
+        except asyncio.TimeoutError as exc:
+            raise RuntimeError(f"Remote host '{agent.hostname}' timed out on '{action}'.") from exc
+        finally:
+            agent.pending_rpcs.pop(rpc_id, None)
+
+    def resolve_agent_rpc(
+        self,
+        agent: RemoteAgentConn,
+        rpc_id: str,
+        ok: bool,
+        data: dict[str, Any] | None = None,
+        error: str | None = None,
+    ) -> None:
+        fut = agent.pending_rpcs.pop(rpc_id, None)
+        if fut is None or fut.done():
+            return
+        if ok:
+            fut.set_result(data or {})
+        else:
+            fut.set_exception(RuntimeError(error or "Remote host RPC failed."))
+
+    def list_hosts(self, local_displays: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+        displays = local_displays if local_displays is not None else [d.to_dict() for d in self.list_displays()]
+        local_name = socket.gethostname() or "VaultOS Server"
+        hosts: list[dict[str, Any]] = [
+            {
+                "id": "local",
+                "name": local_name,
+                "is_local": True,
+                "online": True,
+                "os": "windows" if sys.platform == "win32" else sys.platform,
+                "tailscale_ip": "",
+                "displays": displays,
+                "connected_at": "",
+            }
+        ]
+        for agent in sorted(self._remote_agents.values(), key=lambda a: a.hostname.lower()):
+            hosts.append(agent.to_host_dict())
+        return hosts
 
     def list_display_modes(self, display_id: str) -> list[dict[str, int]]:
         disp = self.get_display(display_id)
@@ -250,17 +463,25 @@ class TailRemoteService:
         mode: StreamMode = "maxxing",
         view_only: bool = True,
         show_cursor: bool = True,
+        host_id: str = "local",
     ) -> RemoteSession:
         self._prune_stale_sessions()
         if len(self._sessions) >= self.config.tailremote.max_sessions:
             raise RuntimeError(f"Maximum concurrent remote sessions ({self.config.tailremote.max_sessions}) reached.")
 
-        disp = self.get_display(display_id)
+        clean_host = (host_id or "local").strip() or "local"
+        disp = self.get_display(display_id, host_id=clean_host)
+        if clean_host == "local":
+            host_name = socket.gethostname() or "VaultOS Server"
+        else:
+            agent = self._remote_agents.get(clean_host)
+            host_name = agent.hostname if agent is not None else clean_host
+
         clamped_fps = max(5, min(60, int(fps or self.config.tailremote.default_fps)))
         sink = self._input_sink_factory() if self._input_sink_factory else None
         input_ctrl = RemoteInputController(
             bounds=disp.bounds,
-            enabled=self.config.tailremote.enable_input_injection,
+            enabled=self.config.tailremote.enable_input_injection if clean_host == "local" else False,
             event_sink=sink,
         )
         sid = str(uuid.uuid4())
@@ -274,6 +495,8 @@ class TailRemoteService:
             view_only=view_only,
             show_cursor=show_cursor,
             input_ctrl=input_ctrl,
+            host_id=clean_host,
+            host_name=host_name,
             width=disp.pixel_width,
             height=disp.pixel_height,
         )
@@ -287,11 +510,13 @@ class TailRemoteService:
                 severity="INFO",
                 payload={
                     "session_id": sid,
+                    "host_id": clean_host,
+                    "host_name": host_name,
                     "display_id": disp.id,
                     "mode": mode,
                     "view_only": view_only,
                     "owner_node": owner_node,
-                    "message": f"TailRemote session started on {disp.id} ({mode}, view_only={view_only}).",
+                    "message": f"TailRemote session started on {host_name}/{disp.id} ({mode}, view_only={view_only}).",
                 },
             )
         )
@@ -332,7 +557,7 @@ class TailRemoteService:
         sess = self._sessions.get(session_id)
         if sess is None:
             raise FileNotFoundError("Remote session not found.")
-        disp = self.get_display(display_id)
+        disp = self.get_display(display_id, host_id=sess.host_id)
         sess.input_ctrl.release_all()
         sess.display = disp
         sess.input_ctrl.update_bounds(disp.bounds)
@@ -348,6 +573,12 @@ class TailRemoteService:
             return False
         sess.connected = False
         sess.input_ctrl.release_all()
+        if sess.host_id != "local":
+            agent = self._remote_agents.get(sess.host_id)
+            if agent is not None and agent.active_session_id == session_id:
+                agent.active_session_id = None
+                agent.active_viewer_ws = None
+                await self.send_agent_json(agent, {"type": "stop-stream", "session_id": session_id})
         await self.event_bus.emit(
             SystemEvent(
                 source_module="tailremote",
@@ -355,6 +586,7 @@ class TailRemoteService:
                 severity="INFO",
                 payload={
                     "session_id": session_id,
+                    "host_id": sess.host_id,
                     "frames_encoded": sess.frames_encoded,
                     "bytes_sent": sess.bytes_sent,
                     "message": f"TailRemote session ended ({sess.frames_encoded} frames).",
@@ -369,6 +601,12 @@ class TailRemoteService:
             if sess is not None:
                 sess.connected = False
                 sess.input_ctrl.release_all()
+        for agent in list(self._remote_agents.values()):
+            for fut in agent.pending_rpcs.values():
+                if not fut.done():
+                    fut.set_exception(RuntimeError("VaultOS shutting down."))
+            agent.pending_rpcs.clear()
+        self._remote_agents.clear()
 
     async def _probe_native_peer(self, dns: str, port: int) -> dict[str, Any] | None:
         if not dns or not _SAFE_DNS_RE.match(dns):
@@ -514,6 +752,12 @@ class TailRemoteService:
             return self._mem_clipboard
         return _win32_get_clipboard_text()
 
+    async def get_clipboard(self, host_id: str = "local") -> str:
+        if host_id == "local":
+            return self.get_host_clipboard()
+        res = await self.call_agent_rpc(host_id, "clipboard-get", {}, timeout=8.0)
+        return str(res.get("text") or "")[:_MAX_CLIPBOARD_CHARS]
+
     async def set_host_clipboard(self, text: str) -> None:
         if len(text) > _MAX_CLIPBOARD_CHARS:
             raise ValueError(f"Clipboard text exceeds {_MAX_CLIPBOARD_CHARS} character limit.")
@@ -530,6 +774,69 @@ class TailRemoteService:
                 payload={"chars": len(text), "message": f"TailRemote pushed {len(text)} chars to host clipboard."},
             )
         )
+
+    async def set_clipboard(self, text: str, host_id: str = "local") -> None:
+        if len(text) > _MAX_CLIPBOARD_CHARS:
+            raise ValueError(f"Clipboard text exceeds {_MAX_CLIPBOARD_CHARS} character limit.")
+        if host_id == "local":
+            await self.set_host_clipboard(text)
+            return
+        await self.call_agent_rpc(host_id, "clipboard-set", {"text": text}, timeout=8.0)
+        await self.event_bus.emit(
+            SystemEvent(
+                source_module="tailremote",
+                event_type="REMOTE_CLIPBOARD_SYNC",
+                severity="INFO",
+                payload={
+                    "host_id": host_id,
+                    "chars": len(text),
+                    "message": f"TailRemote pushed {len(text)} chars to remote host '{host_id}'.",
+                },
+            )
+        )
+
+    async def drop_file(
+        self,
+        filename: str,
+        data: bytes,
+        destination: DropDestination = "downloads",
+        host_id: str = "local",
+    ) -> dict[str, Any]:
+        if host_id == "local":
+            return await self.save_dropped_file(filename=filename, data=data, destination=destination)
+        if len(data) > _MAX_RELAY_UPLOAD_BYTES:
+            raise ValueError("Remote host file drop exceeds 25 MB relay limit.")
+        safe_name = _sanitize_filename(filename)
+        remote_dest = "desktop" if destination == "desktop" else "downloads"
+        encoded = base64.b64encode(data).decode("ascii")
+        res = await self.call_agent_rpc(
+            host_id,
+            "file-drop",
+            {"filename": safe_name, "destination": remote_dest, "data_b64": encoded},
+            timeout=30.0,
+        )
+        saved_name = str(res.get("name") or safe_name)
+        saved_path = str(res.get("path") or saved_name)
+        await self.event_bus.emit(
+            SystemEvent(
+                source_module="tailremote",
+                event_type="REMOTE_FILE_DROPPED",
+                severity="INFO",
+                payload={
+                    "host_id": host_id,
+                    "filename": saved_name,
+                    "destination": remote_dest,
+                    "size_bytes": len(data),
+                    "message": f"TailRemote relayed '{saved_name}' ({len(data)} B) to {host_id}/{remote_dest}.",
+                },
+            )
+        )
+        return {
+            "name": saved_name,
+            "destination": remote_dest,
+            "path": saved_path,
+            "size_bytes": len(data),
+        }
 
     async def save_dropped_file(
         self,
@@ -591,10 +898,38 @@ class TailRemoteService:
         svg = qr.svg_inline(scale=5, dark="#1C1917", light="#FFFFFF")
         return {"url": url, "qr_svg": svg}
 
+    def _enrich_peers_with_agents(self, peers: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        by_name = {a.hostname.lower(): a for a in self._remote_agents.values()}
+        by_ip = {a.tailscale_ip: a for a in self._remote_agents.values() if a.tailscale_ip}
+        enriched: list[dict[str, Any]] = []
+        for peer in peers:
+            item = dict(peer)
+            matched = by_name.get(str(item.get("name") or "").lower())
+            if matched is None:
+                for ip in item.get("ips") or []:
+                    if ip in by_ip:
+                        matched = by_ip[ip]
+                        break
+            item["agent_online"] = matched is not None
+            item["agent_id"] = matched.agent_id if matched is not None else None
+            enriched.append(item)
+        enriched.sort(
+            key=lambda p: (
+                not p.get("agent_online", False),
+                not p.get("native_online", False),
+                not p.get("online", False),
+                str(p.get("name") or "").lower(),
+            )
+        )
+        return enriched
+
     async def get_status(self, base_url: str, is_same_device: bool) -> dict[str, Any]:
         displays = [d.to_dict() for d in self.list_displays()]
-        peers = await self.discover_peers(force=False)
+        hosts = self.list_hosts(local_displays=displays)
+        raw_peers = await self.discover_peers(force=False)
+        peers = self._enrich_peers_with_agents(raw_peers)
         qr = self.build_connect_qr(base_url)
+        clean_base = base_url.rstrip("/")
         return {
             "enabled": self.config.tailremote.enabled,
             "input_injection_enabled": self.config.tailremote.enable_input_injection,
@@ -604,8 +939,11 @@ class TailRemoteService:
             "native_peer_port": self.config.tailremote.native_peer_port,
             "engine": "Win32 GDI BitBlt + TailRemote Binary Input (0x01-0x06)",
             "displays": displays,
+            "hosts": hosts,
             "sessions": self.list_sessions(),
             "peers": peers,
             "connect_url": qr["url"],
             "qr_svg": qr["qr_svg"],
+            "agent_script_url": f"{clean_base}/api/remote/agent-script",
+            "agent_install_url": f"{clean_base}/api/remote/agent-install.ps1",
         }

@@ -349,3 +349,164 @@ def test_tailremote_same_device_detection_under_tailscale_proxy(tmp_path: Path):
         sess = app.state.tailremote.get_session(sid)
         assert sess is not None
         assert sess.owner_ip == "100.107.251.51"
+
+
+def test_tailremote_remote_agent_relay_stream_input_clipboard_and_upload(tmp_path: Path):
+    import base64
+    import threading
+    from modules.tailremote.capture import pack_frame_packet
+
+    app = _make_app(tmp_path)
+    with TestClient(app) as tc:
+        assert tc.portal is not None
+        tc.portal.call(app.state.lan_radar.stop)
+
+        # 1. Agent script & installer endpoints (ADMIN only)
+        m_headers = {"X-VaultOS-Dev-Role": "MEMBER", "X-VaultOS-Dev-User": "family@tailnet"}
+        assert tc.get("/api/remote/agent-script", headers=m_headers).status_code == 403
+        assert tc.get("/api/remote/agent-install.ps1", headers=m_headers).status_code == 403
+
+        script_res = tc.get("/api/remote/agent-script")
+        assert script_res.status_code == 200
+        assert "VaultOSTailRemoteHost" in script_res.text
+        assert "__VAULTOS_BASE_URL__" not in script_res.text
+
+        inst_res = tc.get("/api/remote/agent-install.ps1")
+        assert inst_res.status_code == 200
+        assert "VaultOS-TailRemoteHost" in inst_res.text
+
+        # 2. MEMBER cannot register as a remote host agent
+        with pytest.raises(WebSocketDisconnect):
+            with tc.websocket_connect("/api/remote/agent/ws", headers=m_headers):
+                pass
+
+        # 3. Connect simulated remote Windows host agent (rids-minipc)
+        with tc.websocket_connect("/api/remote/agent/ws") as agent_ws:
+            agent_ws.send_text(
+                json.dumps(
+                    {
+                        "type": "hello",
+                        "hostname": "rids-minipc",
+                        "node_id": "rids-minipc",
+                        "os": "windows",
+                        "displays": [
+                            {
+                                "id": "DISPLAY1",
+                                "name": "MiniPC Primary (1920x1080)",
+                                "is_primary": True,
+                                "left": 0,
+                                "top": 0,
+                                "right": 1920,
+                                "bottom": 1080,
+                                "pixel_width": 1920,
+                                "pixel_height": 1080,
+                                "refresh_hz": 60,
+                            }
+                        ],
+                    }
+                )
+            )
+            reg = json.loads(agent_ws.receive_text())
+            assert reg["type"] == "registered"
+            assert reg["agent_id"] == "agent:rids-minipc"
+
+            # Status lists both local host and rids-minipc
+            st = tc.get("/api/remote/status").json()
+            host_ids = [h["id"] for h in st["hosts"]]
+            assert "local" in host_ids
+            assert "agent:rids-minipc" in host_ids
+
+            # Create session targeting rids-minipc
+            cr = tc.post(
+                "/api/remote/sessions",
+                json={"host_id": "agent:rids-minipc", "display_id": "DISPLAY1", "fps": 20, "view_only": False},
+            )
+            assert cr.status_code == 201
+            sid = cr.json()["session"]["session_id"]
+            assert cr.json()["session"]["host_id"] == "agent:rids-minipc"
+
+            # Viewer connects -> agent gets start-stream -> relays TR frame -> relays binary key input
+            with tc.websocket_connect(f"/api/remote/ws/{sid}") as viewer_ws:
+                start_msg = json.loads(agent_ws.receive_text())
+                assert start_msg["type"] == "start-stream"
+                assert start_msg["display_id"] == "DISPLAY1"
+
+                fake_jpeg = b"\xff\xd8\xff\xe0TESTJPEG\xff\xd9"
+                pkt = pack_frame_packet(1280, 720, 1, 14, fake_jpeg)
+                agent_ws.send_bytes(pkt)
+
+                relayed_frame = viewer_ws.receive_bytes()
+                assert relayed_frame == pkt
+
+                viewer_ws.send_text("video-ready")
+                vr = json.loads(agent_ws.receive_text())
+                assert vr["type"] == "video-ready"
+
+                key_down = struct.pack("<BBBB", BIN_KEY_DOWN, 0, 0, 4) + b"KeyA"
+                viewer_ws.send_bytes(key_down)
+                relayed_input = agent_ws.receive_bytes()
+                assert relayed_input == key_down
+
+            # Viewer disconnect triggers stop-stream + release-all on agent
+            stop_msgs = [json.loads(agent_ws.receive_text())["type"] for _ in range(2)]
+            assert "stop-stream" in stop_msgs
+            assert "release-all" in stop_msgs
+
+            # 4. RPC relay: clipboard get/set + file drop
+            rpc_seen: list[str] = []
+
+            def _agent_rpc_responder() -> None:
+                for _ in range(3):
+                    req = json.loads(agent_ws.receive_text())
+                    assert req["type"] == "rpc"
+                    action = req["action"]
+                    rpc_seen.append(action)
+                    if action == "clipboard-get":
+                        agent_ws.send_text(
+                            json.dumps({"type": "rpc-result", "id": req["id"], "ok": True, "data": {"text": "from-minipc"}})
+                        )
+                    elif action == "clipboard-set":
+                        assert req["text"] == "hello-minipc"
+                        agent_ws.send_text(
+                            json.dumps({"type": "rpc-result", "id": req["id"], "ok": True, "data": {"ok": True}})
+                        )
+                    elif action == "file-drop":
+                        assert base64.b64decode(req["data_b64"]) == b"relayed-bytes"
+                        agent_ws.send_text(
+                            json.dumps(
+                                {
+                                    "type": "rpc-result",
+                                    "id": req["id"],
+                                    "ok": True,
+                                    "data": {
+                                        "name": req["filename"],
+                                        "destination": req["destination"],
+                                        "path": f"C:\\Users\\MiniPC\\Downloads\\{req['filename']}",
+                                        "size_bytes": 13,
+                                    },
+                                }
+                            )
+                        )
+
+            t = threading.Thread(target=_agent_rpc_responder, daemon=True)
+            t.start()
+            cp_get = tc.get("/api/remote/clipboard", params={"host_id": "agent:rids-minipc"})
+            assert cp_get.status_code == 200
+            assert cp_get.json()["text"] == "from-minipc"
+
+            cp_set = tc.post("/api/remote/clipboard", json={"text": "hello-minipc", "host_id": "agent:rids-minipc"})
+            assert cp_set.status_code == 200
+
+            up = tc.post(
+                "/api/remote/files/upload",
+                files={"file": ("note.txt", b"relayed-bytes", "text/plain")},
+                data={"destination": "downloads", "host_id": "agent:rids-minipc"},
+            )
+            assert up.status_code == 201
+            assert up.json()["file"]["name"] == "note.txt"
+            t.join(timeout=5.0)
+            assert rpc_seen == ["clipboard-get", "clipboard-set", "file-drop"]
+
+        # 5. Agent disconnected -> removed from hosts[]
+        st_after = tc.get("/api/remote/status").json()
+        assert [h["id"] for h in st_after["hosts"]] == ["local"]
