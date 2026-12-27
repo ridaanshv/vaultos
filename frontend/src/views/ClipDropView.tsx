@@ -645,7 +645,7 @@ export const ClipDropView: React.FC<ClipDropViewProps> = ({ isAdmin, onDataMutat
           <div className="form-stack">
             {clips.map((clip) => {
               const countdown = clip.is_pinned ? null : formatCountdown(clip.expires_at);
-              const isImg = clip.clip_type === 'IMAGE' && clip.file_path;
+              const isImg = clip.clip_type === 'IMAGE' && Boolean(clip.has_file || clip.file_path);
               const isEditing = editingClipId === clip.clip_id;
               return (
                 <article
@@ -700,7 +700,7 @@ export const ClipDropView: React.FC<ClipDropViewProps> = ({ isAdmin, onDataMutat
                           Open URL
                         </a>
                       )}
-                      {clip.file_path && (
+                      {(clip.has_file || clip.file_path) && (
                         <a
                           className="btn btn-sm"
                           href={`/api/clipdrop/${encodeURIComponent(clip.clip_id)}/raw`}
@@ -710,7 +710,7 @@ export const ClipDropView: React.FC<ClipDropViewProps> = ({ isAdmin, onDataMutat
                           <DownloadIcon size={13} /> Open
                         </a>
                       )}
-                      {isAdmin && isImg && (
+                      {isAdmin && isImg && clip.file_path && (
                         <>
                           <button
                             type="button"

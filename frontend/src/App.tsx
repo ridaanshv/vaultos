@@ -194,6 +194,12 @@ export const App: React.FC = () => {
         </div>
       )}
 
+      {!status && !statusError ? (
+        <div className="state-box" role="status" aria-live="polite">
+          Verifying your Tailscale identity…
+        </div>
+      ) : (
+        <>
       {route === 'overview' && (
         <OverviewMemoryView
           status={status}
@@ -273,6 +279,8 @@ export const App: React.FC = () => {
       {route === 'privacy' && <PrivacyView />}
 
       {route === 'terms' && <TermsView />}
+        </>
+      )}
 
       <OmnibarDialog
         open={omnibarOpen}

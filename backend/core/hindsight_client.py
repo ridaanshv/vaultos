@@ -59,7 +59,7 @@ class HindsightClient:
 
     async def health_check(self) -> dict[str, Any]:
         try:
-            async with httpx.AsyncClient(timeout=1.2) as client:
+            async with httpx.AsyncClient(timeout=1.2, trust_env=False) as client:
                 resp = await client.get(f"{self.base_url}/health")
                 reachable = 200 <= resp.status_code < 400
                 return {
@@ -98,7 +98,7 @@ class HindsightClient:
         target_bank = bank_id or self.bank_id
         payload = {"bank_id": target_bank, "content": content, "metadata": metadata}
         try:
-            async with httpx.AsyncClient(timeout=2.0) as client:
+            async with httpx.AsyncClient(timeout=2.0, trust_env=False) as client:
                 resp = await client.post(f"{self.base_url}/v1/default/banks/{target_bank}/memories", json=payload)
                 if 200 <= resp.status_code < 300:
                     return {"synced": True, "queued": False, "bank_id": target_bank}
@@ -116,7 +116,7 @@ class HindsightClient:
     ) -> dict[str, Any]:
         target_bank = bank_id or self.bank_id
         try:
-            async with httpx.AsyncClient(timeout=2.5) as client:
+            async with httpx.AsyncClient(timeout=2.5, trust_env=False) as client:
                 resp = await client.post(
                     f"{self.base_url}/v1/default/banks/{target_bank}/memories/recall",
                     json={"query": query, "limit": limit},
@@ -146,7 +146,7 @@ class HindsightClient:
     ) -> dict[str, Any]:
         target_bank = bank_id or self.bank_id
         try:
-            async with httpx.AsyncClient(timeout=3.0) as client:
+            async with httpx.AsyncClient(timeout=3.0, trust_env=False) as client:
                 resp = await client.post(
                     f"{self.base_url}/v1/default/banks/{target_bank}/reflect",
                     json={"query": query},
@@ -276,7 +276,7 @@ class HindsightClient:
                 )
                 rows = [dict(r) for r in await cur.fetchall()]
 
-            async with httpx.AsyncClient(timeout=3.0) as client:
+            async with httpx.AsyncClient(timeout=3.0, trust_env=False) as client:
                 for row in rows:
                     attempted += 1
                     try:

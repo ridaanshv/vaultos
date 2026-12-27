@@ -149,6 +149,14 @@ def test_mod02_clipdrop_feed_fts5_clipboard_secret_filter_rbac_and_qr(client: Te
     assert d1.status_code == 201
     clip_id = d1.json()["clip"]["clip_id"]
 
+    # File drop to verify MEMBER file_path redaction while preserving has_file
+    f_drop = client.post(
+        "/api/clipdrop/drop-file",
+        data={"title": "Shared Clip Image"},
+        files={"file": ("clip_test.png", _make_png_bytes("CLIP TEST"), "image/png")},
+    )
+    assert f_drop.status_code == 201
+
     # FTS5 search finds the clip
     search = client.get("/api/omnibar/search?q=verification&mode=fast")
     assert search.status_code == 200
@@ -173,7 +181,14 @@ def test_mod02_clipdrop_feed_fts5_clipboard_secret_filter_rbac_and_qr(client: Te
     member_headers = {"X-VaultOS-Dev-Role": "MEMBER"}
     member_feed = client.get("/api/clipdrop/feed?type=all", headers=member_headers)
     assert member_feed.status_code == 200
-    assert all(c["is_clipboard_auto"] == 0 for c in member_feed.json()["clips"])
+    member_clips = member_feed.json()["clips"]
+    assert all(c["is_clipboard_auto"] == 0 for c in member_clips)
+    assert all(c["file_path"] is None for c in member_clips)
+    assert any(c["has_file"] for c in member_clips)
+
+    admin_feed = client.get("/api/clipdrop/feed?type=all")
+    assert admin_feed.status_code == 200
+    assert any(c["file_path"] is not None for c in admin_feed.json()["clips"])
 
     # Dual-mode SVG QR (tailnet + funnel)
     qr_tail = client.get(f"/api/clipdrop/{clip_id}/qr?mode=tailnet")
@@ -341,6 +356,17 @@ def test_mod03_docforge_exif_pdf_snapreceipt_ocr_and_ssrf_guard(client: TestClie
             json={
                 "job_type": "EXIF_STRIP",
                 "input_payload": {"relative_vault_path": "Shared/does_not_exist.jpg"},
+                "run_immediately": True,
+            },
+        ).status_code
+        == 404
+    )
+    assert (
+        client.post(
+            "/api/docforge/jobs",
+            json={
+                "job_type": "SNAPRECEIPT_PARSE",
+                "input_payload": {"relative_vault_path": "Shared/missing_receipt.png"},
                 "run_immediately": True,
             },
         ).status_code
@@ -526,3 +552,8 @@ def test_phase2_security_hardening(client: TestClient):
     assert "<script" not in clean_html.lower()
     assert "<svg" not in clean_html.lower()
     assert "Content-Security-Policy" in clean_html
+
+    # DevBridge dotenv endpoint returns HTTP 423 with Cache-Control: no-store while Dead-Drop is locked
+    dd_locked = client.get("/api/devbridge/dotenv/vaultos")
+    assert dd_locked.status_code == 423
+    assert dd_locked.headers.get("cache-control") == "no-store"

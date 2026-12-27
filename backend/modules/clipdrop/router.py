@@ -94,7 +94,8 @@ async def get_clipdrop_feed(
         pinned_only=pinned,
     )
     bridge = await svc.get_bridge_status(role=identity.role)
-    return {"clips": items, "count": len(items), "bridge": bridge}
+    redacted = [svc.redact_clip_for_role(item, identity.role) for item in items]
+    return {"clips": redacted, "count": len(redacted), "bridge": bridge}
 
 
 @router.get("/latest")
@@ -107,7 +108,7 @@ async def get_latest_clip(
     clip = await svc.get_latest(role=identity.role, filter_type=type)
     if not clip:
         raise HTTPException(status_code=404, detail="No clips available.")
-    return {"clip": clip}
+    return {"clip": svc.redact_clip_for_role(clip, identity.role)}
 
 
 @router.post("/drop", status_code=201)
@@ -128,7 +129,7 @@ async def drop_text_clip(
             ttl_seconds=body.ttl_seconds,
             pinned=body.pinned,
         )
-        return {"clip": clip}
+        return {"clip": svc.redact_clip_for_role(clip, identity.role)}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -169,7 +170,7 @@ async def drop_file_clip(
             ttl_seconds=ttl_seconds,
             pinned=pinned,
         )
-        return {"clip": clip}
+        return {"clip": svc.redact_clip_for_role(clip, identity.role)}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -216,7 +217,7 @@ async def update_clip(
         pinned=body.pinned,
         ttl_seconds=ttl_arg,
     )
-    return {"clip": updated}
+    return {"clip": svc.redact_clip_for_role(updated, identity.role)}
 
 
 @router.patch("/{clip_id}/pin")

@@ -97,4 +97,4 @@ async def devbridge_bound_dotenv(
     try:
         return await request.app.state.deaddrop.export_dotenv(project_scope, node_id=identity.node_id)
     except DeadDropLockedError as exc:
-        raise HTTPException(status_code=423, detail=str(exc)) from exc
+        raise HTTPException(status_code=423, detail=str(exc), headers={"Cache-Control": "no-store"}) from exc

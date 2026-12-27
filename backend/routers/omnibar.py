@@ -144,7 +144,7 @@ async def omnibar_command(
         return {
             "status": "ok",
             "command": raw,
-            "title": "VaultOS v1.0.0 Status (All 11 Modules Live)",
+            "title": "VaultOS v1.0.0 Status (All 12 Modules Live)",
             "message": (
                 f"SQLite {wal['journal_mode']} ({wal['fts5_indexed_docs']} FTS5 docs) | "
                 f"Power: {watchdog.current_power_source} | Funnel: {funnel_label} | "

@@ -113,11 +113,27 @@ class ClipDropService:
     def unsubscribe_sse(self, entry: tuple[asyncio.Queue[dict[str, Any]], str]) -> None:
         self._sse_subscribers.discard(entry)
 
+    def redact_clip_for_role(self, clip: dict[str, Any], role: str) -> dict[str, Any]:
+        if role == "ADMIN":
+            return clip
+        return {
+            **clip,
+            "file_path": None,
+            "has_file": bool(clip.get("has_file") or clip.get("file_path")),
+        }
+
     def _broadcast_sse(self, event_name: str, payload: dict[str, Any], *, admin_only: bool = False) -> None:
-        msg = {"event": event_name, "data": payload}
+        admin_msg = {"event": event_name, "data": payload}
         for q, sub_role in list(self._sse_subscribers):
             if admin_only and sub_role != "ADMIN":
                 continue
+            if sub_role != "ADMIN" and isinstance(payload.get("clip"), dict):
+                msg = {
+                    "event": event_name,
+                    "data": {**payload, "clip": self.redact_clip_for_role(payload["clip"], sub_role)},
+                }
+            else:
+                msg = admin_msg
             try:
                 if q.full():
                     q.get_nowait()

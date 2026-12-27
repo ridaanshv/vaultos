@@ -296,9 +296,9 @@ class DocForgeWorker:
 
         if job_type == "SNAPRECEIPT_PARSE":
             raw_text = str(payload.get("raw_text") or "").strip()
-            src_path_str = payload.get("source_path")
-            if not raw_text and src_path_str:
-                src = self._safe_input_path(str(src_path_str))
+            src_path_str = payload.get("source_path") or payload.get("relative_vault_path")
+            if not raw_text and (payload.get("source_path") or payload.get("relative_vault_path")):
+                src = self._resolve_source_path(payload)
                 ocr = await engine.extract_ocr_text(src)
                 raw_text = ocr["text"]
             parsed = engine.parse_snapreceipt(raw_text, fallback_merchant=str(payload.get("merchant") or "Receipt"))
