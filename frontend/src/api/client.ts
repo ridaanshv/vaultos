@@ -52,7 +52,7 @@ export interface SpineStatus {
   vault_tunnel?: {
     active_sessions: number;
   };
-  tailremote?: {
+  vaultdesk?: {
     active_sessions: number;
     displays: number;
   };
@@ -1075,54 +1075,54 @@ export const api = {
       method: 'DELETE',
     }),
 
-  // TailRemote Desktop
-  getRemoteStatus: () => apiFetch<RemoteStatusResponse>('/api/remote/status'),
-  refreshRemotePeers: () =>
-    apiFetch<{ peers: RemotePeer[]; count: number }>('/api/remote/peers/refresh', {
+  // VaultDesk Remote Desktop
+  getDeskStatus: () => apiFetch<DeskStatusResponse>('/api/desk/status'),
+  refreshDeskPeers: () =>
+    apiFetch<{ peers: DeskPeer[]; count: number }>('/api/desk/peers/refresh', {
       method: 'POST',
     }),
-  createRemoteSession: (payload: {
+  createDeskSession: (payload: {
     host_id?: string;
     display_id?: string;
     fps?: number;
-    mode?: 'maxxing' | 'data_saver';
+    mode?: 'high_quality' | 'bandwidth_saver';
     view_only?: boolean;
     show_cursor?: boolean;
   }) =>
-    apiFetch<{ session: RemoteSessionInfo }>('/api/remote/sessions', {
+    apiFetch<{ session: DeskSessionInfo }>('/api/desk/sessions', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  updateRemoteStream: (
+  updateDeskStream: (
     sessionId: string,
     payload: {
       fps?: number;
-      mode?: 'maxxing' | 'data_saver';
+      mode?: 'high_quality' | 'bandwidth_saver';
       view_only?: boolean;
       show_cursor?: boolean;
     }
   ) =>
-    apiFetch<{ session: RemoteSessionInfo }>(`/api/remote/sessions/${encodeURIComponent(sessionId)}/stream`, {
+    apiFetch<{ session: DeskSessionInfo }>(`/api/desk/sessions/${encodeURIComponent(sessionId)}/stream`, {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  switchRemoteDisplay: (sessionId: string, displayId: string) =>
-    apiFetch<{ session: RemoteSessionInfo }>(`/api/remote/sessions/${encodeURIComponent(sessionId)}/display`, {
+  switchDeskDisplay: (sessionId: string, displayId: string) =>
+    apiFetch<{ session: DeskSessionInfo }>(`/api/desk/sessions/${encodeURIComponent(sessionId)}/display`, {
       method: 'POST',
       body: JSON.stringify({ display_id: displayId }),
     }),
-  closeRemoteSession: (sessionId: string) =>
-    apiFetch<{ closed: boolean; session_id: string }>(`/api/remote/sessions/${encodeURIComponent(sessionId)}`, {
+  closeDeskSession: (sessionId: string) =>
+    apiFetch<{ closed: boolean; session_id: string }>(`/api/desk/sessions/${encodeURIComponent(sessionId)}`, {
       method: 'DELETE',
     }),
-  getRemoteClipboard: (hostId = 'local') =>
-    apiFetch<{ text: string }>(`/api/remote/clipboard?host_id=${encodeURIComponent(hostId)}`),
-  setRemoteClipboard: (text: string, hostId = 'local') =>
-    apiFetch<{ ok: boolean; chars: number }>('/api/remote/clipboard', {
+  getDeskClipboard: (hostId = 'local') =>
+    apiFetch<{ text: string }>(`/api/desk/clipboard?host_id=${encodeURIComponent(hostId)}`),
+  setDeskClipboard: (text: string, hostId = 'local') =>
+    apiFetch<{ ok: boolean; chars: number }>('/api/desk/clipboard', {
       method: 'POST',
       body: JSON.stringify({ text, host_id: hostId }),
     }),
-  uploadRemoteFile: async (
+  uploadDeskFile: async (
     file: File,
     destination: 'downloads' | 'desktop' | 'vault',
     hostId = 'local'
@@ -1132,18 +1132,18 @@ export const api = {
     form.append('destination', destination);
     form.append('host_id', hostId);
     return apiFetch<{ file: { name: string; destination: string; path: string; size_bytes: number } }>(
-      '/api/remote/files/upload',
+      '/api/desk/files/upload',
       { method: 'POST', body: form }
     );
   },
-  wakeRemotePeer: (target: string) =>
-    apiFetch<{ ok: boolean; mac: string; relayed: boolean; via: string }>('/api/remote/wake', {
+  wakeDeskPeer: (target: string) =>
+    apiFetch<{ ok: boolean; mac: string; relayed: boolean; via: string }>('/api/desk/wake', {
       method: 'POST',
       body: JSON.stringify({ target }),
     }),
 };
 
-export interface RemoteDisplay {
+export interface DeskDisplay {
   id: string;
   name: string;
   left: number;
@@ -1160,18 +1160,18 @@ export interface RemoteDisplay {
   is_virtual: boolean;
 }
 
-export interface RemoteHostInfo {
+export interface DeskHostInfo {
   id: string;
   name: string;
   is_local: boolean;
   online: boolean;
   os: string;
   tailscale_ip: string;
-  displays: RemoteDisplay[];
+  displays: DeskDisplay[];
   connected_at: string;
 }
 
-export interface RemotePeer {
+export interface DeskPeer {
   id: string;
   name: string;
   dns: string;
@@ -1179,17 +1179,13 @@ export interface RemotePeer {
   ips: string[];
   online: boolean;
   network_path: string;
-  native_online: boolean;
-  native_url: string | null;
-  latency_ms: number | null;
-  viewing: boolean;
   mac: string | null;
   last_seen: string;
   agent_online?: boolean;
   agent_id?: string | null;
 }
 
-export interface RemoteSessionInfo {
+export interface DeskSessionInfo {
   session_id: string;
   owner_node: string;
   host_id: string;
@@ -1197,7 +1193,7 @@ export interface RemoteSessionInfo {
   display_id: string;
   display_name: string;
   fps: number;
-  mode: 'maxxing' | 'data_saver';
+  mode: 'high_quality' | 'bandwidth_saver';
   view_only: boolean;
   show_cursor: boolean;
   connected: boolean;
@@ -1210,18 +1206,17 @@ export interface RemoteSessionInfo {
   created_at: string;
 }
 
-export interface RemoteStatusResponse {
+export interface DeskStatusResponse {
   enabled: boolean;
   input_injection_enabled: boolean;
   same_device: boolean;
   default_fps: number;
   max_sessions: number;
-  native_peer_port: number;
   engine: string;
-  displays: RemoteDisplay[];
-  hosts: RemoteHostInfo[];
-  sessions: RemoteSessionInfo[];
-  peers: RemotePeer[];
+  displays: DeskDisplay[];
+  hosts: DeskHostInfo[];
+  sessions: DeskSessionInfo[];
+  peers: DeskPeer[];
   connect_url: string;
   qr_svg: string;
   agent_script_url?: string;

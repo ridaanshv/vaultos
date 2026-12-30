@@ -29,7 +29,7 @@ using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
-public sealed class VaultOSTailRemoteHost
+public sealed class VaultOSDeskHost
 {
     public sealed class DisplayRec
     {
@@ -255,7 +255,7 @@ public sealed class VaultOSTailRemoteHost
     private DisplayRec _activeDisplay;
     private List<DisplayRec> _displays = new List<DisplayRec>();
 
-    public VaultOSTailRemoteHost()
+    public VaultOSDeskHost()
     {
         try
         {
@@ -426,14 +426,15 @@ public sealed class VaultOSTailRemoteHost
                         digest = BitConverter.ToString(md5.ComputeHash(jpeg));
                     }
 
-                    byte[] packet = new byte[14 + jpeg.Length];
-                    packet[0] = (byte)'T';
-                    packet[1] = (byte)'R';
-                    BitConverter.GetBytes((ushort)outW).CopyTo(packet, 2);
-                    BitConverter.GetBytes((ushort)outH).CopyTo(packet, 4);
-                    BitConverter.GetBytes(seq).CopyTo(packet, 6);
-                    BitConverter.GetBytes((uint)encodeMs).CopyTo(packet, 10);
-                    Buffer.BlockCopy(jpeg, 0, packet, 14, jpeg.Length);
+                    byte[] packet = new byte[15 + jpeg.Length];
+                    packet[0] = (byte)'V';
+                    packet[1] = (byte)'D';
+                    packet[2] = 0x01; // VaultDesk frame protocol v1
+                    BitConverter.GetBytes((ushort)outW).CopyTo(packet, 3);
+                    BitConverter.GetBytes((ushort)outH).CopyTo(packet, 5);
+                    BitConverter.GetBytes(seq).CopyTo(packet, 7);
+                    BitConverter.GetBytes((uint)encodeMs).CopyTo(packet, 11);
+                    Buffer.BlockCopy(jpeg, 0, packet, 15, jpeg.Length);
                     return packet;
                 }
             }
@@ -553,29 +554,30 @@ public sealed class VaultOSTailRemoteHost
 
     public void ReceiveBinaryInput(byte[] data)
     {
-        if (_viewOnly || data == null || data.Length < 4) return;
+        // VaultDesk v1 binary input protocol: ver(0x01), op(0x10..0x15), little-endian.
+        if (_viewOnly || data == null || data.Length < 5 || data[0] != 0x01) return;
         lock (_inputLock)
         {
-            byte op = data[0];
-            if (op == 0x01 && data.Length >= 10)
+            byte op = data[1];
+            if (op == 0x10 && data.Length == 11)
             {
-                // BIN_MOUSE_MOVE: <BBHHI (op, mods, nx_u16, ny_u16, seq)
-                float nx = BitConverter.ToUInt16(data, 2) / 65535.0f;
-                float ny = BitConverter.ToUInt16(data, 4) / 65535.0f;
-                uint seq = BitConverter.ToUInt32(data, 6);
+                // VD_OP_POINTER_MOVE: <BBBHHI (ver, op, mods, nx_u16, ny_u16, seq)
+                float nx = BitConverter.ToUInt16(data, 3) / 65535.0f;
+                float ny = BitConverter.ToUInt16(data, 5) / 65535.0f;
+                uint seq = BitConverter.ToUInt32(data, 7);
                 if (!CheckSeq(seq)) return;
                 int vx, vy;
                 MapNormToVirtual(nx, ny, out vx, out vy);
                 SendMouse(vx, vy, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, 0);
             }
-            else if ((op == 0x02 || op == 0x03) && data.Length >= 11)
+            else if ((op == 0x11 || op == 0x12) && data.Length == 12)
             {
-                // BIN_MOUSE_DOWN (0x02) / BIN_MOUSE_UP (0x03): <BBBHHI (op, mods, button, nx_u16, ny_u16, seq)
-                bool down = op == 0x02;
-                byte btn = data[2];
-                float nx = BitConverter.ToUInt16(data, 3) / 65535.0f;
-                float ny = BitConverter.ToUInt16(data, 5) / 65535.0f;
-                uint seq = BitConverter.ToUInt32(data, 7);
+                // VD_OP_POINTER_DOWN (0x11) / VD_OP_POINTER_UP (0x12): <BBBBHHI
+                bool down = op == 0x11;
+                byte btn = data[3];
+                float nx = BitConverter.ToUInt16(data, 4) / 65535.0f;
+                float ny = BitConverter.ToUInt16(data, 6) / 65535.0f;
+                uint seq = BitConverter.ToUInt32(data, 8);
                 if (!CheckSeq(seq)) return;
                 int vx, vy;
                 MapNormToVirtual(nx, ny, out vx, out vy);
@@ -592,24 +594,24 @@ public sealed class VaultOSTailRemoteHost
                 else _pressedButtons.Remove(btn);
                 SendMouse(vx, vy, flags, mdata);
             }
-            else if (op == 0x04 && data.Length >= 15)
+            else if (op == 0x13 && data.Length == 16)
             {
-                // BIN_WHEEL: <BBBHHff (op, mods, flags, nx_u16, ny_u16, dx_f32, dy_f32)
-                float dxF = BitConverter.ToSingle(data, 7);
-                float dyF = BitConverter.ToSingle(data, 11);
+                // VD_OP_SCROLL: <BBBBHHff (ver, op, mods, flags, nx_u16, ny_u16, dx_f32, dy_f32)
+                float dxF = BitConverter.ToSingle(data, 8);
+                float dyF = BitConverter.ToSingle(data, 12);
                 if (float.IsNaN(dxF) || float.IsInfinity(dxF) || float.IsNaN(dyF) || float.IsInfinity(dyF)) return;
                 int dy = Math.Max(-2400, Math.Min(2400, (int)Math.Round(-dyF)));
                 int dx = Math.Max(-2400, Math.Min(2400, (int)Math.Round(dxF)));
                 if (dy != 0) SendMouse(0, 0, MOUSEEVENTF_WHEEL, unchecked((uint)dy));
                 if (dx != 0) SendMouse(0, 0, MOUSEEVENTF_HWHEEL, unchecked((uint)dx));
             }
-            else if ((op == 0x05 || op == 0x06) && data.Length >= 4)
+            else if ((op == 0x14 || op == 0x15) && data.Length >= 5)
             {
-                // BIN_KEY_DOWN (0x05) / BIN_KEY_UP (0x06): <BBBB + ascii DOM code
-                bool down = op == 0x05;
-                int codeLen = data[3];
-                if (codeLen <= 0 || data.Length < 4 + codeLen) return;
-                string domCode = Encoding.ASCII.GetString(data, 4, codeLen);
+                // VD_OP_KEY_DOWN (0x14) / VD_OP_KEY_UP (0x15): <BBBBB + ascii DOM code
+                bool down = op == 0x14;
+                int codeLen = data[4];
+                if (codeLen <= 0 || data.Length != 5 + codeLen) return;
+                string domCode = Encoding.ASCII.GetString(data, 5, codeLen);
                 ushort sc = ScanCodeForDom(domCode);
                 if (sc == 0) return;
                 if (down) _pressedKeys.Add(sc);
@@ -806,7 +808,7 @@ public sealed class VaultOSTailRemoteHost
             { "display_count", _displays.Count },
             { "primary_display", _activeDisplay.ToDict() },
             { "packet_bytes", pkt.Length },
-            { "jpeg_bytes", Math.Max(0, pkt.Length - 14) },
+            { "jpeg_bytes", Math.Max(0, pkt.Length - 15) },
             { "width", w },
             { "height", h },
             { "encode_ms", encMs }
@@ -819,10 +821,10 @@ public sealed class VaultOSTailRemoteHost
         ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
         string clean = (baseUrl ?? "http://127.0.0.1:8480").Trim().TrimEnd('/');
         string wsUrl = clean.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
-            ? ("wss://" + clean.Substring(8) + "/api/remote/agent/ws")
+            ? ("wss://" + clean.Substring(8) + "/api/desk/agent/ws")
             : (clean.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
-                ? ("ws://" + clean.Substring(7) + "/api/remote/agent/ws")
-                : ("wss://" + clean + "/api/remote/agent/ws"));
+                ? ("ws://" + clean.Substring(7) + "/api/desk/agent/ws")
+                : ("wss://" + clean + "/api/desk/agent/ws"));
 
         string hostName = Environment.MachineName;
         string nodeId = hostName.ToLowerInvariant();
@@ -1096,7 +1098,7 @@ public sealed class VaultOSTailRemoteHost
 
 Add-Type -TypeDefinition $csharp -ReferencedAssemblies "System.Drawing", "System.Windows.Forms", "System.Web.Extensions"
 
-$agent = New-Object VaultOSTailRemoteHost
+$agent = New-Object VaultOSDeskHost
 if ($Once) {
     Write-Output ($agent.RunSmokeOnce())
     exit 0

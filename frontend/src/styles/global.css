@@ -989,8 +989,8 @@ dialog::backdrop {
   }
 }
 
-/* TailRemote Desktop Stage & Controls */
-.remote-toolbar {
+/* VaultDesk Remote Desktop Stage & Controls */
+.desk-toolbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -998,11 +998,11 @@ dialog::backdrop {
   margin-bottom: 12px;
 }
 
-.remote-toolbar .seg-tabs {
+.desk-toolbar .seg-tabs {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
-.remote-cursor-toggle {
+.desk-cursor-toggle {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -1012,7 +1012,7 @@ dialog::backdrop {
   cursor: pointer;
 }
 
-.remote-stage {
+.desk-stage {
   position: relative;
   width: 100%;
   min-height: 360px;
@@ -1028,16 +1028,16 @@ dialog::backdrop {
   transition: border-color 120ms ease;
 }
 
-.remote-stage:focus-visible {
+.desk-stage:focus-visible {
   border-color: var(--accent);
 }
 
-.remote-stage-drop {
+.desk-stage-drop {
   border-color: var(--accent);
   border-style: dashed;
 }
 
-.remote-canvas {
+.desk-canvas {
   max-width: 100%;
   max-height: 68vh;
   width: auto;
@@ -1047,12 +1047,12 @@ dialog::backdrop {
   user-select: none;
 }
 
-.remote-canvas-actual {
+.desk-canvas-actual {
   max-width: none;
   max-height: none;
 }
 
-.remote-stage-fullscreen {
+.desk-stage-fullscreen {
   position: fixed;
   inset: 0;
   width: 100vw;
@@ -1069,17 +1069,17 @@ dialog::backdrop {
   padding-left: env(safe-area-inset-left, 0px);
 }
 
-.remote-stage-fullscreen .remote-canvas {
+.desk-stage-fullscreen .desk-canvas {
   max-width: 100vw;
   max-height: 100dvh;
 }
 
-.remote-stage-fullscreen .remote-canvas-actual {
+.desk-stage-fullscreen .desk-canvas-actual {
   max-width: none;
   max-height: none;
 }
 
-.remote-fs-hud {
+.desk-fs-hud {
   position: fixed;
   top: calc(10px + env(safe-area-inset-top, 0px));
   right: calc(10px + env(safe-area-inset-right, 0px));
@@ -1096,11 +1096,11 @@ dialog::backdrop {
   backdrop-filter: blur(8px);
 }
 
-.remote-fs-hud .btn {
+.desk-fs-hud .btn {
   min-height: 36px;
 }
 
-.remote-stage-empty {
+.desk-stage-empty {
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1111,7 +1111,7 @@ dialog::backdrop {
   color: var(--ink-muted);
 }
 
-.remote-telemetry-bar {
+.desk-telemetry-bar {
   display: flex;
   flex-wrap: wrap;
   gap: 14px;
@@ -1125,11 +1125,11 @@ dialog::backdrop {
   font-variant-numeric: tabular-nums;
 }
 
-.remote-telemetry-bar strong {
+.desk-telemetry-bar strong {
   color: var(--ink-primary);
 }
 
-.remote-actions-row {
+.desk-actions-row {
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
@@ -1139,25 +1139,25 @@ dialog::backdrop {
 }
 
 @media (max-width: 599px) {
-  .remote-stage {
+  .desk-stage {
     min-height: 220px;
   }
 
-  .remote-toolbar .select {
+  .desk-toolbar .select {
     max-width: none !important;
     width: 100%;
   }
 
-  .remote-toolbar .seg-tabs {
+  .desk-toolbar .seg-tabs {
     width: 100%;
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .remote-cursor-toggle {
+  .desk-cursor-toggle {
     min-height: 44px;
   }
 
-  .remote-fs-hud .btn {
+  .desk-fs-hud .btn {
     min-height: 44px;
   }
 }

@@ -27,26 +27,33 @@ from core.tailscale_auth import (
     authenticate_websocket_tailnet,
     require_tailnet,
 )
-from modules.tailremote.capture import capture_display_jpeg, pack_frame_packet
+from modules.vaultdesk.capture import (
+    FRAME_HEADER_FMT,
+    FRAME_HEADER_SIZE,
+    FRAME_MAGIC,
+    FRAME_VERSION,
+    capture_display_jpeg,
+    pack_frame_packet,
+)
 
-router = APIRouter(prefix="/api/remote", tags=["tailremote"])
+router = APIRouter(prefix="/api/desk", tags=["vaultdesk"])
 
 _MAX_UPLOAD_BYTES = 50 * 1024 * 1024
-_AGENT_SCRIPT_PATH = Path(__file__).resolve().parents[2] / "scripts" / "tailremote_host_agent.ps1"
+_AGENT_SCRIPT_PATH = Path(__file__).resolve().parents[2] / "scripts" / "vaultdesk_host_agent.ps1"
 
 
 class CreateSessionRequest(BaseModel):
     host_id: str = Field(default="local", min_length=1, max_length=128)
     display_id: str | None = None
     fps: int = Field(default=30, ge=5, le=60)
-    mode: Literal["maxxing", "data_saver"] = "maxxing"
+    mode: Literal["high_quality", "bandwidth_saver"] = "high_quality"
     view_only: bool = True
     show_cursor: bool = True
 
 
 class UpdateStreamRequest(BaseModel):
     fps: int | None = Field(default=None, ge=5, le=60)
-    mode: Literal["maxxing", "data_saver"] | None = None
+    mode: Literal["high_quality", "bandwidth_saver"] | None = None
     view_only: bool | None = None
     show_cursor: bool | None = None
 
@@ -74,11 +81,11 @@ def _resolve_base_url(request: Request) -> str:
 
 
 @router.get("/status")
-async def get_remote_status(
+async def get_desk_status(
     request: Request,
     identity: Identity = Depends(require_tailnet),
 ) -> dict[str, Any]:
-    svc = request.app.state.tailremote
+    svc = request.app.state.vaultdesk
     resolver = getattr(request.app.state, "whois_resolver", None)
     self_node = await resolver.get_local_self_node() if resolver is not None else None
     is_same = identity.source in {
@@ -97,60 +104,60 @@ async def get_remote_status(
 
 
 @router.post("/peers/refresh")
-async def refresh_remote_peers(
+async def refresh_desk_peers(
     request: Request,
     _: Identity = Depends(require_tailnet),
 ) -> dict[str, Any]:
-    svc = request.app.state.tailremote
+    svc = request.app.state.vaultdesk
     raw_peers = await svc.discover_peers(force=True)
     peers = svc._enrich_peers_with_agents(raw_peers)
     return {"peers": peers, "count": len(peers)}
 
 
 @router.get("/agent-script", response_class=PlainTextResponse)
-async def get_remote_agent_script(
+async def get_desk_agent_script(
     request: Request,
     _: Identity = Depends(require_tailnet),
 ) -> PlainTextResponse:
     if not _AGENT_SCRIPT_PATH.exists():
-        raise HTTPException(status_code=404, detail="TailRemote host agent script not found on server.")
+        raise HTTPException(status_code=404, detail="VaultDesk host agent script not found on server.")
     base_url = _resolve_base_url(request).rstrip("/")
     content = _AGENT_SCRIPT_PATH.read_text(encoding="utf-8").replace("__VAULTOS_BASE_URL__", base_url)
     return PlainTextResponse(
         content=content,
         media_type="text/plain; charset=utf-8",
-        headers={"Content-Disposition": 'inline; filename="tailremote_host_agent.ps1"'},
+        headers={"Content-Disposition": 'inline; filename="vaultdesk_host_agent.ps1"'},
     )
 
 
 @router.get("/agent-install.ps1", response_class=PlainTextResponse)
-async def get_remote_agent_installer(
+async def get_desk_agent_installer(
     request: Request,
     _: Identity = Depends(require_tailnet),
 ) -> PlainTextResponse:
     base_url = _resolve_base_url(request).rstrip("/")
-    script_url = f"{base_url}/api/remote/agent-script"
+    script_url = f"{base_url}/api/desk/agent-script"
     installer = (
         "$ErrorActionPreference = 'Stop'\n"
         f"$VaultUrl = '{base_url}'\n"
         f"$ScriptUrl = '{script_url}'\n"
         "$InstallDir = Join-Path $env:LOCALAPPDATA 'VaultOS'\n"
         "New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null\n"
-        "$AgentPath = Join-Path $InstallDir 'tailremote_host_agent.ps1'\n"
-        "Write-Host '[VaultOS] Downloading TailRemote Host Agent from' $ScriptUrl\n"
+        "$AgentPath = Join-Path $InstallDir 'vaultdesk_host_agent.ps1'\n"
+        "Write-Host '[VaultOS] Downloading VaultDesk Host Agent from' $ScriptUrl\n"
         "Invoke-RestMethod -Uri $ScriptUrl -OutFile $AgentPath\n"
-        "$VbsPath = Join-Path $InstallDir 'launch_tailremote_host.vbs'\n"
+        "$VbsPath = Join-Path $InstallDir 'launch_vaultdesk_host.vbs'\n"
         "$PsCmd = \"powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `\"$AgentPath`\" -VaultOSUrl `\"$VaultUrl`\"\"\n"
         "$VbsBody = 'CreateObject(\"WScript.Shell\").Run \"' + $PsCmd.Replace('\"', '\"\"') + '\", 0, False'\n"
         "Set-Content -Path $VbsPath -Value $VbsBody -Encoding ASCII\n"
         "$RunKey = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'\n"
-        "Set-ItemProperty -Path $RunKey -Name 'VaultOS-TailRemoteHost' -Value \"wscript.exe `\"$VbsPath`\"\"\n"
+        "Set-ItemProperty -Path $RunKey -Name 'VaultOS-VaultDeskHost' -Value \"wscript.exe `\"$VbsPath`\"\"\n"
         "try {\n"
-        "  Get-CimInstance Win32_Process -Filter \"Name='powershell.exe'\" | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like '*tailremote_host_agent.ps1*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }\n"
+        "  Get-CimInstance Win32_Process -Filter \"Name='powershell.exe'\" | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like '*vaultdesk_host_agent.ps1*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }\n"
         "} catch {}\n"
         "Start-Process -FilePath 'wscript.exe' -ArgumentList \"`\"$VbsPath`\"\"\n"
-        "Write-Host \"[VaultOS] TailRemote Host Agent installed (no admin required) & running on $env:COMPUTERNAME!\"\n"
-        "Write-Host \"[VaultOS] Open $VaultUrl/remote on any device to view & control $env:COMPUTERNAME.\"\n"
+        "Write-Host \"[VaultOS] VaultDesk Host Agent installed (no admin required) & running on $env:COMPUTERNAME!\"\n"
+        "Write-Host \"[VaultOS] Open $VaultUrl/desk on any device to view & control $env:COMPUTERNAME.\"\n"
     )
     return PlainTextResponse(content=installer, media_type="text/plain; charset=utf-8")
 
@@ -161,7 +168,7 @@ async def get_display_modes(
     request: Request,
     _: Identity = Depends(require_tailnet),
 ) -> dict[str, Any]:
-    svc = request.app.state.tailremote
+    svc = request.app.state.vaultdesk
     try:
         modes = svc.list_display_modes(display_id)
         return {"display_id": display_id, "modes": modes}
@@ -170,12 +177,12 @@ async def get_display_modes(
 
 
 @router.post("/sessions", status_code=201)
-async def create_remote_session(
+async def create_desk_session(
     body: CreateSessionRequest,
     request: Request,
     identity: Identity = Depends(require_tailnet),
 ) -> dict[str, Any]:
-    svc = request.app.state.tailremote
+    svc = request.app.state.vaultdesk
     client_ip = request.client.host if request.client else "127.0.0.1"
     try:
         session = await svc.create_session(
@@ -196,26 +203,26 @@ async def create_remote_session(
 
 
 @router.get("/sessions/{session_id}/stats")
-async def get_remote_session_stats(
+async def get_desk_session_stats(
     session_id: str,
     request: Request,
     _: Identity = Depends(require_tailnet),
 ) -> dict[str, Any]:
-    svc = request.app.state.tailremote
+    svc = request.app.state.vaultdesk
     sess = svc.get_session(session_id)
     if sess is None:
-        raise HTTPException(status_code=404, detail="Remote session not found.")
+        raise HTTPException(status_code=404, detail="VaultDesk session not found.")
     return {"session": sess.to_dict()}
 
 
 @router.post("/sessions/{session_id}/stream")
-async def update_remote_stream(
+async def update_desk_stream(
     session_id: str,
     body: UpdateStreamRequest,
     request: Request,
     _: Identity = Depends(require_tailnet),
 ) -> dict[str, Any]:
-    svc = request.app.state.tailremote
+    svc = request.app.state.vaultdesk
     try:
         sess = svc.update_stream(
             session_id=session_id,
@@ -248,13 +255,13 @@ async def update_remote_stream(
 
 
 @router.post("/sessions/{session_id}/display")
-async def switch_remote_display(
+async def switch_desk_display(
     session_id: str,
     body: SwitchDisplayRequest,
     request: Request,
     _: Identity = Depends(require_tailnet),
 ) -> dict[str, Any]:
-    svc = request.app.state.tailremote
+    svc = request.app.state.vaultdesk
     try:
         sess = svc.switch_display(session_id=session_id, display_id=body.display_id)
         if sess.host_id != "local":
@@ -274,15 +281,15 @@ async def switch_remote_display(
 
 
 @router.delete("/sessions/{session_id}")
-async def delete_remote_session(
+async def delete_desk_session(
     session_id: str,
     request: Request,
     _: Identity = Depends(require_tailnet),
 ) -> dict[str, Any]:
-    svc = request.app.state.tailremote
+    svc = request.app.state.vaultdesk
     closed = await svc.close_session(session_id)
     if not closed:
-        raise HTTPException(status_code=404, detail="Remote session not found.")
+        raise HTTPException(status_code=404, detail="VaultDesk session not found.")
     return {"closed": True, "session_id": session_id}
 
 
@@ -292,7 +299,7 @@ async def pull_host_clipboard(
     host_id: str = Query(default="local", min_length=1, max_length=128),
     _: Identity = Depends(require_tailnet),
 ) -> dict[str, Any]:
-    svc = request.app.state.tailremote
+    svc = request.app.state.vaultdesk
     try:
         text = await svc.get_clipboard(host_id=host_id)
         return {"text": text}
@@ -308,7 +315,7 @@ async def push_host_clipboard(
     request: Request,
     _: Identity = Depends(require_tailnet),
 ) -> dict[str, Any]:
-    svc = request.app.state.tailremote
+    svc = request.app.state.vaultdesk
     try:
         await svc.set_clipboard(body.text, host_id=body.host_id)
         return {"ok": True, "chars": len(body.text)}
@@ -321,14 +328,14 @@ async def push_host_clipboard(
 
 
 @router.post("/files/upload", status_code=201)
-async def upload_remote_file(
+async def upload_desk_file(
     request: Request,
     file: UploadFile = File(...),
     destination: Literal["downloads", "desktop", "vault"] = Form(default="downloads"),
     host_id: str = Form(default="local"),
     _: Identity = Depends(require_tailnet),
 ) -> dict[str, Any]:
-    svc = request.app.state.tailremote
+    svc = request.app.state.vaultdesk
     buf = bytearray()
     while True:
         chunk = await file.read(65536)
@@ -354,12 +361,12 @@ async def upload_remote_file(
 
 
 @router.post("/wake")
-async def wake_remote_peer(
+async def wake_desk_peer(
     body: WakePeerRequest,
     request: Request,
     _: Identity = Depends(require_tailnet),
 ) -> dict[str, Any]:
-    svc = request.app.state.tailremote
+    svc = request.app.state.vaultdesk
     try:
         return await svc.wake_peer(body.target)
     except ValueError as exc:
@@ -369,9 +376,9 @@ async def wake_remote_peer(
 
 
 @router.websocket("/agent/ws")
-async def remote_host_agent_ws(websocket: WebSocket) -> None:
+async def desk_host_agent_ws(websocket: WebSocket) -> None:
     identity = await authenticate_websocket_tailnet(websocket)
-    svc = websocket.app.state.tailremote
+    svc = websocket.app.state.vaultdesk
     await websocket.accept()
 
     agent = None
@@ -410,13 +417,19 @@ async def remote_host_agent_ws(websocket: WebSocket) -> None:
 
             raw_bytes = msg.get("bytes")
             if raw_bytes is not None:
-                if len(raw_bytes) >= 14 and raw_bytes[:2] == b"TR":
+                if (
+                    len(raw_bytes) >= FRAME_HEADER_SIZE
+                    and raw_bytes[:2] == FRAME_MAGIC
+                    and raw_bytes[2] == FRAME_VERSION
+                ):
                     viewer_ws = agent.active_viewer_ws
                     sid = agent.active_session_id
                     if viewer_ws is not None and sid:
                         sess = svc.get_session(sid)
                         if sess is not None and sess.connected:
-                            _, fw, fh, _seq, enc_ms = struct.unpack("<2sHHII", raw_bytes[:14])
+                            _, _ver, fw, fh, _seq, enc_ms = struct.unpack(
+                                FRAME_HEADER_FMT, raw_bytes[:FRAME_HEADER_SIZE]
+                            )
                             sess.last_activity_mono = now
                             sess.frames_encoded += 1
                             sess.bytes_sent += len(raw_bytes)
@@ -478,15 +491,15 @@ async def remote_host_agent_ws(websocket: WebSocket) -> None:
 
 
 @router.websocket("/ws/{session_id}")
-async def remote_desktop_ws(websocket: WebSocket, session_id: str) -> None:
+async def vaultdesk_ws(websocket: WebSocket, session_id: str) -> None:
     identity = await authenticate_websocket_tailnet(websocket)
-    svc = websocket.app.state.tailremote
+    svc = websocket.app.state.vaultdesk
     session = svc.get_session(session_id)
     if session is None or session.owner_node != identity.node_id:
-        await websocket.close(code=1008, reason="Unknown or unauthorized TailRemote session.")
+        await websocket.close(code=1008, reason="Unknown or unauthorized VaultDesk session.")
         return
     if session.connected:
-        await websocket.close(code=1008, reason="TailRemote session is already connected.")
+        await websocket.close(code=1008, reason="VaultDesk session is already connected.")
         return
 
     if session.host_id != "local":
@@ -645,7 +658,6 @@ async def remote_desktop_ws(websocket: WebSocket, session_id: str) -> None:
                 session.keyframe_event.clear()
 
             now = time.monotonic()
-            # Skip static duplicate frames unless keyframe requested or 3s heartbeat elapsed
             if not force_key and digest == last_digest and (now - last_sent_at) < 3.0:
                 await asyncio.sleep(min(0.05, frame_interval))
                 continue

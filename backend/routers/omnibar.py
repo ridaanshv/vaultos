@@ -546,21 +546,21 @@ async def omnibar_command(
                 "message": str(exc),
             }
 
-    if cmd == "/remote":
-        tr = request.app.state.tailremote
-        displays = tr.list_displays()
-        sessions = tr.list_sessions()
+    if cmd == "/desk":
+        vd = request.app.state.vaultdesk
+        displays = vd.list_displays()
+        sessions = vd.list_sessions()
         return {
             "status": "ok",
             "command": raw,
-            "title": "TailRemote Desktop Ready",
-            "message": f"{len(displays)} display(s) detected, {len(sessions)} active session(s). Open /remote to stream or control this host.",
-            "data": {"route": "/remote", "displays": [d.to_dict() for d in displays], "sessions": sessions},
+            "title": "VaultDesk Ready",
+            "message": f"{len(displays)} display(s) detected, {len(sessions)} active session(s). Open /desk to stream or control this host.",
+            "data": {"route": "/desk", "displays": [d.to_dict() for d in displays], "sessions": sessions},
         }
 
     return {
         "status": "unknown",
         "command": raw,
         "title": f"Unknown command: {cmd}",
-        "message": "Available commands: /status, /whoami, /note, /sync, /clip, /share, /funnel off, /ocr, /pdf, /wake, /sleep, /secret, /focus, /dns, /tunnel, /remote.",
+        "message": "Available commands: /status, /whoami, /note, /sync, /clip, /share, /funnel off, /ocr, /pdf, /wake, /sleep, /secret, /focus, /dns, /tunnel, /desk.",
     }

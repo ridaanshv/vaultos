@@ -104,11 +104,11 @@ async def spine_status(
 
     netlens = getattr(request.app.state, "netlens", None)
     vault_tunnel = getattr(request.app.state, "vault_tunnel", None)
-    tailremote = getattr(request.app.state, "tailremote", None)
+    vaultdesk = getattr(request.app.state, "vaultdesk", None)
     focus_st = netlens.focus_status() if netlens is not None else {"active": False, "remaining_seconds": 0, "expires_at": None}
     tunnel_sessions = len(vault_tunnel.list_sessions()) if vault_tunnel is not None else 0
-    remote_sessions = len(tailremote.list_sessions()) if tailremote is not None else 0
-    remote_displays = len(tailremote.list_displays()) if tailremote is not None else 0
+    desk_sessions = len(vaultdesk.list_sessions()) if vaultdesk is not None else 0
+    desk_displays = len(vaultdesk.list_displays()) if vaultdesk is not None else 0
 
     return {
         "timestamp": now_ist_iso(),
@@ -137,9 +137,9 @@ async def spine_status(
         "vault_tunnel": {
             "active_sessions": tunnel_sessions,
         },
-        "tailremote": {
-            "active_sessions": remote_sessions,
-            "displays": remote_displays,
+        "vaultdesk": {
+            "active_sessions": desk_sessions,
+            "displays": desk_displays,
         },
         "pipelines_registered": len(BUILTIN_PIPELINES),
     }

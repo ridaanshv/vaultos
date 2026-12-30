@@ -11,16 +11,20 @@ import time
 
 from PIL import Image, ImageDraw
 
-from modules.tailremote.displays import DisplayInfo
+from modules.vaultdesk.displays import DisplayInfo
 
-FRAME_MAGIC = b"TR"
+FRAME_MAGIC = b"VD"
+FRAME_VERSION = 0x01
+FRAME_HEADER_FMT = "<2sBHHII"
+FRAME_HEADER_SIZE = struct.calcsize(FRAME_HEADER_FMT)  # 15 bytes
 
 
 def pack_frame_packet(width: int, height: int, seq: int, encode_ms: int, jpeg_bytes: bytes) -> bytes:
-    """14-byte little-endian header: magic(2s='TR'), width(u16), height(u16), seq(u32), encode_ms(u32) + JPEG."""
+    """15-byte little-endian VaultDesk v1 header: magic('VD'), version(u8=1), width(u16), height(u16), seq(u32), encode_ms(u32) + JPEG."""
     return struct.pack(
-        "<2sHHII",
+        FRAME_HEADER_FMT,
         FRAME_MAGIC,
+        FRAME_VERSION,
         max(1, min(65535, int(width))),
         max(1, min(65535, int(height))),
         int(seq) & 0xFFFFFFFF,
@@ -76,7 +80,6 @@ def _capture_win32_gdi(display: DisplayInfo, show_cursor: bool) -> Image.Image |
     user32 = ctypes.windll.user32
     gdi32 = ctypes.windll.gdi32
 
-    # Ensure 64-bit HANDLE/pointer argtypes and restypes so handles are never truncated
     user32.GetDC.argtypes = [wintypes.HWND]
     user32.GetDC.restype = wintypes.HDC
     user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
@@ -155,10 +158,10 @@ def _capture_win32_gdi(display: DisplayInfo, show_cursor: bool) -> Image.Image |
         bmi = _BITMAPINFO()
         bmi.bmiHeader.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
         bmi.bmiHeader.biWidth = w
-        bmi.bmiHeader.biHeight = -h  # top-down DIB
+        bmi.bmiHeader.biHeight = -h
         bmi.bmiHeader.biPlanes = 1
         bmi.bmiHeader.biBitCount = 32
-        bmi.bmiHeader.biCompression = 0  # BI_RGB
+        bmi.bmiHeader.biCompression = 0
 
         buf = ctypes.create_string_buffer(w * h * 4)
         lines = gdi32.GetDIBits(hdc_mem, hbitmap, 0, h, buf, ctypes.byref(bmi), 0)
@@ -187,7 +190,7 @@ def _render_fallback_frame(display: DisplayInfo, max_w: int, max_h: int) -> Imag
     img = Image.new("RGB", (w, h), (22, 24, 28))
     draw = ImageDraw.Draw(img)
     draw.rectangle([20, 20, w - 20, h - 20], outline=(224, 114, 74), width=2)
-    draw.text((40, 44), f"VaultOS TailRemote | {display.name}", fill=(241, 239, 234))
+    draw.text((40, 44), f"VaultOS VaultDesk | {display.name}", fill=(241, 239, 234))
     draw.text((40, 74), f"{display.pixel_width}x{display.pixel_height} @{display.refresh_rate}Hz", fill=(166, 173, 184))
     draw.text((40, 104), time.strftime("Frame %H:%M:%S"), fill=(166, 173, 184))
     return img

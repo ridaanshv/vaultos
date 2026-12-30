@@ -9,17 +9,18 @@ import sys
 import threading
 from typing import Any, Callable
 
-from modules.tailremote.displays import get_virtual_screen_bounds
+from modules.vaultdesk.displays import get_virtual_screen_bounds
 
-# Exact TailRemote binary wire opcodes (windows/host/rtc/Input.cpp & web/input-sender.js)
-BIN_MOUSE_MOVE = 0x01
-BIN_MOUSE_DOWN = 0x02
-BIN_MOUSE_UP = 0x03
-BIN_WHEEL = 0x04
-BIN_KEY_DOWN = 0x05
-BIN_KEY_UP = 0x06
+# VaultDesk v1 binary input wire protocol (version byte 0x01, opcodes 0x10..0x15, little-endian).
+VD_PROTO_VERSION = 0x01
+VD_OP_POINTER_MOVE = 0x10
+VD_OP_POINTER_DOWN = 0x11
+VD_OP_POINTER_UP = 0x12
+VD_OP_SCROLL = 0x13
+VD_OP_KEY_DOWN = 0x14
+VD_OP_KEY_UP = 0x15
 
-# Reserved scan slots matching Input.cpp
+# Virtual-key fallback slots for keys without a direct Set-1 scan code
 _PAUSE_SLOT = 0x45
 _HANGUL_SLOT = 0x7F
 _HANJA_SLOT = 0xFF
@@ -120,7 +121,6 @@ _NAMED_SCANS: dict[str, int] = {
     "NumpadComma": 0x7E,
     "Lang1": _HANGUL_SLOT,
     "Lang2": _HANJA_SLOT,
-    # Extended (E0-prefixed) keys: bit 7 set
     "MediaTrackPrevious": 0x90,
     "MediaTrackNext": 0x99,
     "NumpadEnter": 0x9C,
@@ -214,13 +214,13 @@ if sys.platform == "win32":
 
 
 def _seq_is_newer(seq: int, last_seq: int) -> bool:
-    """Signed 32-bit wraparound comparison matching C++ static_cast<int32_t>(seq - last) > 0."""
+    """Signed 32-bit wraparound comparison to drop stale out-of-order packets."""
     diff = (seq - last_seq) & 0xFFFFFFFF
     return 0 < diff < 0x80000000
 
 
-class RemoteInputController:
-    """Faithful Python/Win32 port of TailRemote's windows/host/rtc/Input.cpp."""
+class DeskInputController:
+    """Win32 SendInput controller for VaultDesk v1 binary input and Unicode text."""
 
     def __init__(
         self,
@@ -343,14 +343,14 @@ class RemoteInputController:
         return False
 
     def receive_binary(self, data: bytes) -> bool:
-        if not data:
+        if len(data) < 2 or data[0] != VD_PROTO_VERSION:
             return False
-        tag = data[0]
+        op = data[1]
         with self._lock:
-            if tag == BIN_MOUSE_MOVE:
-                if len(data) != 10:
+            if op == VD_OP_POINTER_MOVE:
+                if len(data) != 11:
                     return False
-                _, _mods, x_raw, y_raw, seq = struct.unpack("<BBHHI", data)
+                _ver, _op, _mods, x_raw, y_raw, seq = struct.unpack("<BBBHHI", data)
                 if seq != 0:
                     if self._has_pointer_seq and not _seq_is_newer(seq, self._last_pointer_seq):
                         return False
@@ -360,10 +360,10 @@ class RemoteInputController:
                 self._emit_mouse(_MOUSEEVENTF_MOVE | _MOUSEEVENTF_ABSOLUTE | _MOUSEEVENTF_VIRTUALDESK, ax, ay, 0)
                 return True
 
-            if tag in (BIN_MOUSE_DOWN, BIN_MOUSE_UP):
-                if len(data) != 11:
+            if op in (VD_OP_POINTER_DOWN, VD_OP_POINTER_UP):
+                if len(data) != 12:
                     return False
-                _, _mods, button, x_raw, y_raw, seq = struct.unpack("<BBBHHI", data)
+                _ver, _op, _mods, button, x_raw, y_raw, seq = struct.unpack("<BBBBHHI", data)
                 if button >= _MOUSE_BUTTON_COUNT:
                     return False
                 if seq != 0 and (not self._has_pointer_seq or _seq_is_newer(seq, self._last_pointer_seq)):
@@ -371,13 +371,13 @@ class RemoteInputController:
                     self._has_pointer_seq = True
                 ax, ay = self._norm_to_virtual(x_raw / 65535.0, y_raw / 65535.0)
                 self._emit_mouse(_MOUSEEVENTF_MOVE | _MOUSEEVENTF_ABSOLUTE | _MOUSEEVENTF_VIRTUALDESK, ax, ay, 0)
-                self._handle_button(button, down=(tag == BIN_MOUSE_DOWN))
+                self._handle_button(button, down=(op == VD_OP_POINTER_DOWN))
                 return True
 
-            if tag == BIN_WHEEL:
-                if len(data) != 15:
+            if op == VD_OP_SCROLL:
+                if len(data) != 16:
                     return False
-                _, _mods, flags, x_raw, y_raw, dx_raw, dy_raw = struct.unpack("<BBBHHff", data)
+                _ver, _op, _mods, flags, x_raw, y_raw, dx_raw, dy_raw = struct.unpack("<BBBBHHff", data)
                 if not math.isfinite(dx_raw) or not math.isfinite(dy_raw):
                     return False
                 if flags & 0x02:
@@ -391,17 +391,17 @@ class RemoteInputController:
                     self._emit_mouse(_MOUSEEVENTF_HWHEEL, 0, 0, dx)
                 return True
 
-            if tag in (BIN_KEY_DOWN, BIN_KEY_UP):
-                if len(data) < 4:
+            if op in (VD_OP_KEY_DOWN, VD_OP_KEY_UP):
+                if len(data) < 5:
                     return False
-                code_len = data[3]
-                if code_len == 0 or len(data) != 4 + code_len:
+                code_len = data[4]
+                if code_len == 0 or len(data) != 5 + code_len:
                     return False
                 try:
-                    code = data[4:].decode("utf-8")
+                    code = data[5:].decode("utf-8")
                 except UnicodeDecodeError:
                     return False
-                return self._handle_key(code, down=(tag == BIN_KEY_DOWN))
+                return self._handle_key(code, down=(op == VD_OP_KEY_DOWN))
 
         return False
 

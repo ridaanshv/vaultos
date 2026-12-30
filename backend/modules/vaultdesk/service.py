@@ -15,27 +15,25 @@ import time
 from typing import Any, Callable, Literal
 import uuid
 
-import httpx
 import segno
 
 from core.config import VaultOSConfig, now_ist_iso
 from core.database import DatabaseManager
 from core.event_bus import EventBus, SystemEvent
-from modules.tailremote.displays import (
+from modules.vaultdesk.displays import (
     DisplayInfo,
     enumerate_displays,
     list_display_modes,
 )
-from modules.tailremote.input_win32 import RemoteInputController
+from modules.vaultdesk.input_win32 import DeskInputController
 
-StreamMode = Literal["maxxing", "data_saver"]
+StreamMode = Literal["high_quality", "bandwidth_saver"]
 DropDestination = Literal["downloads", "desktop", "vault"]
 
 _MAX_CLIPBOARD_CHARS = 262_144
 _MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 _MAX_RELAY_UPLOAD_BYTES = 25 * 1024 * 1024
 _DESKTOP_OS = {"windows", "macos", "linux"}
-_SAFE_DNS_RE = re.compile(r"^[A-Za-z0-9.-]+$")
 _MAC_RE = re.compile(r"^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$")
 _INVALID_WIN_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
@@ -72,7 +70,7 @@ def _display_from_dict(raw: dict[str, Any], idx: int = 0) -> DisplayInfo:
 
 
 @dataclass
-class RemoteAgentConn:
+class DeskAgentConn:
     agent_id: str
     node_id: str
     hostname: str
@@ -101,7 +99,7 @@ class RemoteAgentConn:
 
 
 @dataclass
-class RemoteSession:
+class DeskSession:
     session_id: str
     owner_node: str
     owner_ip: str
@@ -110,7 +108,7 @@ class RemoteSession:
     mode: StreamMode
     view_only: bool
     show_cursor: bool
-    input_ctrl: RemoteInputController
+    input_ctrl: DeskInputController
     host_id: str = "local"
     host_name: str = ""
     created_at: str = field(default_factory=now_ist_iso)
@@ -233,14 +231,14 @@ def _win32_set_clipboard_text(text: str) -> bool:
         if not user32.SetClipboardData(CF_UNICODETEXT, hmem):
             kernel32.GlobalFree(hmem)
             return False
-        hmem = None  # owned by Windows clipboard now
+        hmem = None
         return True
     finally:
         user32.CloseClipboard()
 
 
-class TailRemoteService:
-    """VaultOS native TailRemote desktop host + Tailnet peer discovery & bridge."""
+class VaultDeskService:
+    """VaultOS native VaultDesk remote desktop host, multi-PC relay, and Tailnet peer discovery."""
 
     def __init__(
         self,
@@ -257,8 +255,8 @@ class TailRemoteService:
         self.lan_radar = lan_radar
         self.home_vault = home_vault
         self._input_sink_factory = input_sink_factory
-        self._sessions: dict[str, RemoteSession] = {}
-        self._remote_agents: dict[str, RemoteAgentConn] = {}
+        self._sessions: dict[str, DeskSession] = {}
+        self._remote_agents: dict[str, DeskAgentConn] = {}
         self._peers_cache: tuple[float, list[dict[str, Any]]] | None = None
         self._cached_peer_macs: dict[str, dict[str, Any]] = {}
         self._mem_clipboard: str = ""
@@ -278,7 +276,7 @@ class TailRemoteService:
     def _find_local_interactive_agent(
         self,
         local_displays: list[dict[str, Any]] | None = None,
-    ) -> RemoteAgentConn | None:
+    ) -> DeskAgentConn | None:
         displays = local_displays if local_displays is not None else [d.to_dict() for d in self.list_displays()]
         if not self._is_session0_displays(displays):
             return None
@@ -323,7 +321,7 @@ class TailRemoteService:
         os_name: str,
         displays_raw: list[dict[str, Any]] | None,
         ws: Any,
-    ) -> RemoteAgentConn:
+    ) -> DeskAgentConn:
         clean_node = (node_id or hostname or uuid.uuid4().hex[:8]).strip()
         agent_id = f"agent:{clean_node}"
         old = self._remote_agents.get(agent_id)
@@ -341,7 +339,7 @@ class TailRemoteService:
         if not parsed:
             parsed = [_display_from_dict({}, 0)]
 
-        conn = RemoteAgentConn(
+        conn = DeskAgentConn(
             agent_id=agent_id,
             node_id=clean_node,
             hostname=(hostname or clean_node).strip(),
@@ -353,7 +351,7 @@ class TailRemoteService:
         self._remote_agents[agent_id] = conn
         return conn
 
-    def update_agent_displays(self, agent: RemoteAgentConn, displays_raw: list[dict[str, Any]]) -> list[DisplayInfo]:
+    def update_agent_displays(self, agent: DeskAgentConn, displays_raw: list[dict[str, Any]]) -> list[DisplayInfo]:
         parsed = [_display_from_dict(item, idx) for idx, item in enumerate(displays_raw) if isinstance(item, dict)]
         if parsed:
             agent.displays = parsed
@@ -374,10 +372,10 @@ class TailRemoteService:
             if sess.host_id == agent_id:
                 sess.connected = False
 
-    def get_agent(self, host_id: str) -> RemoteAgentConn | None:
+    def get_agent(self, host_id: str) -> DeskAgentConn | None:
         return self._remote_agents.get(host_id)
 
-    async def send_agent_json(self, agent: RemoteAgentConn, payload: dict[str, Any]) -> bool:
+    async def send_agent_json(self, agent: DeskAgentConn, payload: dict[str, Any]) -> bool:
         try:
             async with agent.send_lock:
                 await agent.ws.send_text(json.dumps(payload))
@@ -385,7 +383,7 @@ class TailRemoteService:
         except Exception:
             return False
 
-    async def send_agent_bytes(self, agent: RemoteAgentConn, data: bytes) -> bool:
+    async def send_agent_bytes(self, agent: DeskAgentConn, data: bytes) -> bool:
         try:
             async with agent.send_lock:
                 await agent.ws.send_bytes(data)
@@ -420,7 +418,7 @@ class TailRemoteService:
 
     def resolve_agent_rpc(
         self,
-        agent: RemoteAgentConn,
+        agent: DeskAgentConn,
         rpc_id: str,
         ok: bool,
         data: dict[str, Any] | None = None,
@@ -461,10 +459,10 @@ class TailRemoteService:
         disp = self.get_display(display_id)
         return list_display_modes(disp.id)
 
-    def stream_params_for(self, session: RemoteSession) -> tuple[int, int, int, int]:
-        """Returns (max_width, max_height, quality, effective_fps) for the session mode."""
-        cfg = self.config.tailremote
-        if session.mode == "data_saver":
+    def stream_params_for(self, session: DeskSession) -> tuple[int, int, int, int]:
+        """Returns (max_width, max_height, quality, effective_fps) for the session quality preset."""
+        cfg = self.config.vaultdesk
+        if session.mode == "bandwidth_saver":
             return (
                 min(1280, cfg.max_width),
                 min(720, cfg.max_height),
@@ -474,7 +472,7 @@ class TailRemoteService:
         return (
             cfg.max_width,
             cfg.max_height,
-            cfg.jpeg_quality_maxxing,
+            cfg.jpeg_quality_high,
             session.fps,
         )
 
@@ -497,14 +495,14 @@ class TailRemoteService:
         owner_ip: str,
         display_id: str | None = None,
         fps: int | None = None,
-        mode: StreamMode = "maxxing",
+        mode: StreamMode = "high_quality",
         view_only: bool = True,
         show_cursor: bool = True,
         host_id: str = "local",
-    ) -> RemoteSession:
+    ) -> DeskSession:
         self._prune_stale_sessions()
-        if len(self._sessions) >= self.config.tailremote.max_sessions:
-            raise RuntimeError(f"Maximum concurrent remote sessions ({self.config.tailremote.max_sessions}) reached.")
+        if len(self._sessions) >= self.config.vaultdesk.max_sessions:
+            raise RuntimeError(f"Maximum concurrent VaultDesk sessions ({self.config.vaultdesk.max_sessions}) reached.")
 
         clean_host = self._resolve_effective_host_id(host_id)
         disp = self.get_display(display_id, host_id=clean_host)
@@ -514,15 +512,15 @@ class TailRemoteService:
             agent = self._remote_agents.get(clean_host)
             host_name = agent.hostname if agent is not None else clean_host
 
-        clamped_fps = max(5, min(60, int(fps or self.config.tailremote.default_fps)))
+        clamped_fps = max(5, min(60, int(fps or self.config.vaultdesk.default_fps)))
         sink = self._input_sink_factory() if self._input_sink_factory else None
-        input_ctrl = RemoteInputController(
+        input_ctrl = DeskInputController(
             bounds=disp.bounds,
-            enabled=self.config.tailremote.enable_input_injection if clean_host == "local" else False,
+            enabled=self.config.vaultdesk.enable_input_injection if clean_host == "local" else False,
             event_sink=sink,
         )
         sid = str(uuid.uuid4())
-        session = RemoteSession(
+        session = DeskSession(
             session_id=sid,
             owner_node=owner_node,
             owner_ip=owner_ip,
@@ -542,8 +540,8 @@ class TailRemoteService:
 
         await self.event_bus.emit(
             SystemEvent(
-                source_module="tailremote",
-                event_type="REMOTE_SESSION_STARTED",
+                source_module="vaultdesk",
+                event_type="DESK_SESSION_STARTED",
                 severity="INFO",
                 payload={
                     "session_id": sid,
@@ -553,13 +551,13 @@ class TailRemoteService:
                     "mode": mode,
                     "view_only": view_only,
                     "owner_node": owner_node,
-                    "message": f"TailRemote session started on {host_name}/{disp.id} ({mode}, view_only={view_only}).",
+                    "message": f"VaultDesk session started on {host_name}/{disp.id} ({mode}, view_only={view_only}).",
                 },
             )
         )
         return session
 
-    def get_session(self, session_id: str) -> RemoteSession | None:
+    def get_session(self, session_id: str) -> DeskSession | None:
         return self._sessions.get(session_id)
 
     def list_sessions(self) -> list[dict[str, Any]]:
@@ -573,10 +571,10 @@ class TailRemoteService:
         mode: StreamMode | None = None,
         view_only: bool | None = None,
         show_cursor: bool | None = None,
-    ) -> RemoteSession:
+    ) -> DeskSession:
         sess = self._sessions.get(session_id)
         if sess is None:
-            raise FileNotFoundError("Remote session not found.")
+            raise FileNotFoundError("VaultDesk session not found.")
         if fps is not None:
             sess.fps = max(5, min(60, int(fps)))
         if mode is not None:
@@ -590,10 +588,10 @@ class TailRemoteService:
         sess.keyframe_event.set()
         return sess
 
-    def switch_display(self, session_id: str, display_id: str) -> RemoteSession:
+    def switch_display(self, session_id: str, display_id: str) -> DeskSession:
         sess = self._sessions.get(session_id)
         if sess is None:
-            raise FileNotFoundError("Remote session not found.")
+            raise FileNotFoundError("VaultDesk session not found.")
         disp = self.get_display(display_id, host_id=sess.host_id)
         sess.input_ctrl.release_all()
         sess.display = disp
@@ -618,15 +616,15 @@ class TailRemoteService:
                 await self.send_agent_json(agent, {"type": "stop-stream", "session_id": session_id})
         await self.event_bus.emit(
             SystemEvent(
-                source_module="tailremote",
-                event_type="REMOTE_SESSION_ENDED",
+                source_module="vaultdesk",
+                event_type="DESK_SESSION_ENDED",
                 severity="INFO",
                 payload={
                     "session_id": session_id,
                     "host_id": sess.host_id,
                     "frames_encoded": sess.frames_encoded,
                     "bytes_sent": sess.bytes_sent,
-                    "message": f"TailRemote session ended ({sess.frames_encoded} frames).",
+                    "message": f"VaultDesk session ended ({sess.frames_encoded} frames).",
                 },
             )
         )
@@ -644,31 +642,6 @@ class TailRemoteService:
                     fut.set_exception(RuntimeError("VaultOS shutting down."))
             agent.pending_rpcs.clear()
         self._remote_agents.clear()
-
-    async def _probe_native_peer(self, dns: str, port: int) -> dict[str, Any] | None:
-        if not dns or not _SAFE_DNS_RE.match(dns):
-            return None
-        url = f"https://{dns}:{port}/api/device"
-        started = time.perf_counter()
-        try:
-            async with httpx.AsyncClient(timeout=1.2, verify=True, follow_redirects=False, trust_env=False) as client:
-                resp = await client.get(url)
-                if resp.status_code != 200:
-                    return None
-                data = resp.json()
-                if isinstance(data, dict) and data.get("service") == "tailremote":
-                    elapsed = max(1, round((time.perf_counter() - started) * 1000))
-                    return {
-                        "native_online": True,
-                        "native_url": f"https://{dns}:{port}",
-                        "latency_ms": elapsed,
-                        "viewing": bool(data.get("viewing", False)),
-                        "device_type": str(data.get("deviceType") or "desktop"),
-                        "lan": data.get("lan") if isinstance(data.get("lan"), list) else [],
-                    }
-        except Exception:
-            return None
-        return None
 
     async def discover_peers(self, force: bool = False) -> list[dict[str, Any]]:
         now = time.monotonic()
@@ -714,10 +687,6 @@ class TailRemoteService:
                             "ips": ips,
                             "online": online,
                             "network_path": net_path,
-                            "native_online": False,
-                            "native_url": f"https://{dns}:{self.config.tailremote.native_peer_port}" if dns else None,
-                            "latency_ms": None,
-                            "viewing": False,
                             "mac": None,
                             "last_seen": str(node.get("LastSeen") or ""),
                         }
@@ -725,37 +694,12 @@ class TailRemoteService:
         except Exception:
             raw_peers = []
 
-        if self.config.tailremote.enable_peer_probes and raw_peers:
-            port = self.config.tailremote.native_peer_port
-            online_targets = [p for p in raw_peers if p["online"] and p["dns"]]
-            if online_targets:
-                results = await asyncio.gather(
-                    *(self._probe_native_peer(p["dns"], port) for p in online_targets),
-                    return_exceptions=True,
-                )
-                for peer, probe in zip(online_targets, results):
-                    if isinstance(probe, dict):
-                        peer["native_online"] = probe["native_online"]
-                        peer["native_url"] = probe["native_url"]
-                        peer["latency_ms"] = probe["latency_ms"]
-                        peer["viewing"] = probe["viewing"]
-                        lan_list = probe.get("lan") or []
-                        if lan_list and isinstance(lan_list[0], dict) and lan_list[0].get("mac"):
-                            mac = str(lan_list[0]["mac"]).upper()
-                            peer["mac"] = mac
-                            self._cached_peer_macs[peer["name"].lower()] = {
-                                "mac": mac,
-                                "broadcast": str(lan_list[0].get("broadcast") or ""),
-                                "dns": peer["dns"],
-                            }
-
         for peer in raw_peers:
-            if not peer["mac"]:
-                cached = self._cached_peer_macs.get(peer["name"].lower())
-                if cached:
-                    peer["mac"] = cached["mac"]
+            cached = self._cached_peer_macs.get(peer["name"].lower())
+            if cached:
+                peer["mac"] = cached["mac"]
 
-        raw_peers.sort(key=lambda p: (not p["native_online"], not p["online"], p["name"].lower()))
+        raw_peers.sort(key=lambda p: (not p["online"], p["name"].lower()))
         self._peers_cache = (now, raw_peers)
         return raw_peers
 
@@ -806,10 +750,10 @@ class TailRemoteService:
                 raise RuntimeError("Windows clipboard is currently locked by another process.")
         await self.event_bus.emit(
             SystemEvent(
-                source_module="tailremote",
-                event_type="REMOTE_CLIPBOARD_SYNC",
+                source_module="vaultdesk",
+                event_type="DESK_CLIPBOARD_SYNC",
                 severity="INFO",
-                payload={"chars": len(text), "message": f"TailRemote pushed {len(text)} chars to host clipboard."},
+                payload={"chars": len(text), "message": f"VaultDesk pushed {len(text)} chars to host clipboard."},
             )
         )
 
@@ -823,13 +767,13 @@ class TailRemoteService:
         await self.call_agent_rpc(effective_host, "clipboard-set", {"text": text}, timeout=8.0)
         await self.event_bus.emit(
             SystemEvent(
-                source_module="tailremote",
-                event_type="REMOTE_CLIPBOARD_SYNC",
+                source_module="vaultdesk",
+                event_type="DESK_CLIPBOARD_SYNC",
                 severity="INFO",
                 payload={
                     "host_id": effective_host,
                     "chars": len(text),
-                    "message": f"TailRemote pushed {len(text)} chars to remote host '{effective_host}'.",
+                    "message": f"VaultDesk pushed {len(text)} chars to remote host '{effective_host}'.",
                 },
             )
         )
@@ -858,15 +802,15 @@ class TailRemoteService:
         saved_path = str(res.get("path") or saved_name)
         await self.event_bus.emit(
             SystemEvent(
-                source_module="tailremote",
-                event_type="REMOTE_FILE_DROPPED",
+                source_module="vaultdesk",
+                event_type="DESK_FILE_DROPPED",
                 severity="INFO",
                 payload={
                     "host_id": host_id,
                     "filename": saved_name,
                     "destination": remote_dest,
                     "size_bytes": len(data),
-                    "message": f"TailRemote relayed '{saved_name}' ({len(data)} B) to {host_id}/{remote_dest}.",
+                    "message": f"VaultDesk relayed '{saved_name}' ({len(data)} B) to {host_id}/{remote_dest}.",
                 },
             )
         )
@@ -895,7 +839,7 @@ class TailRemoteService:
             target_dir = Path.home() / "Downloads"
 
         if os.environ.get("PYTEST_CURRENT_TEST"):
-            target_dir = self.config.data_dir_path / "remote_drops" / destination
+            target_dir = self.config.data_dir_path / "desk_drops" / destination
 
         target_dir.mkdir(parents=True, exist_ok=True)
         dest = (target_dir / safe_name).resolve()
@@ -912,14 +856,14 @@ class TailRemoteService:
 
         await self.event_bus.emit(
             SystemEvent(
-                source_module="tailremote",
-                event_type="REMOTE_FILE_DROPPED",
+                source_module="vaultdesk",
+                event_type="DESK_FILE_DROPPED",
                 severity="INFO",
                 payload={
                     "filename": dest.name,
                     "destination": destination,
                     "size_bytes": len(data),
-                    "message": f"TailRemote saved '{dest.name}' ({len(data)} B) to {destination}.",
+                    "message": f"VaultDesk saved '{dest.name}' ({len(data)} B) to {destination}.",
                 },
             )
         )
@@ -932,7 +876,7 @@ class TailRemoteService:
 
     def build_connect_qr(self, base_url: str) -> dict[str, str]:
         clean_base = base_url.rstrip("/")
-        url = f"{clean_base}/remote"
+        url = f"{clean_base}/desk"
         qr = segno.make(url)
         svg = qr.svg_inline(scale=5, dark="#1C1917", light="#FFFFFF")
         return {"url": url, "qr_svg": svg}
@@ -955,7 +899,6 @@ class TailRemoteService:
         enriched.sort(
             key=lambda p: (
                 not p.get("agent_online", False),
-                not p.get("native_online", False),
                 not p.get("online", False),
                 str(p.get("name") or "").lower(),
             )
@@ -972,19 +915,18 @@ class TailRemoteService:
         qr = self.build_connect_qr(base_url)
         clean_base = base_url.rstrip("/")
         return {
-            "enabled": self.config.tailremote.enabled,
-            "input_injection_enabled": self.config.tailremote.enable_input_injection,
+            "enabled": self.config.vaultdesk.enabled,
+            "input_injection_enabled": self.config.vaultdesk.enable_input_injection,
             "same_device": is_same_device,
-            "default_fps": self.config.tailremote.default_fps,
-            "max_sessions": self.config.tailremote.max_sessions,
-            "native_peer_port": self.config.tailremote.native_peer_port,
-            "engine": "Win32 GDI BitBlt + TailRemote Binary Input (0x01-0x06)",
+            "default_fps": self.config.vaultdesk.default_fps,
+            "max_sessions": self.config.vaultdesk.max_sessions,
+            "engine": "VaultDesk Win32 GDI + Versioned Binary Input (VD v1, 0x10-0x15)",
             "displays": displays,
             "hosts": hosts,
             "sessions": self.list_sessions(),
             "peers": peers,
             "connect_url": qr["url"],
             "qr_svg": qr["qr_svg"],
-            "agent_script_url": f"{clean_base}/api/remote/agent-script",
-            "agent_install_url": f"{clean_base}/api/remote/agent-install.ps1",
+            "agent_script_url": f"{clean_base}/api/desk/agent-script",
+            "agent_install_url": f"{clean_base}/api/desk/agent-install.ps1",
         }

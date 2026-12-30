@@ -37,7 +37,7 @@ export type NavRoute =
   | 'devbridge'
   | 'netlens'
   | 'tunnel'
-  | 'remote'
+  | 'desk'
   | 'guard'
   | 'events'
   | 'roadmap'
@@ -78,7 +78,7 @@ const INFRA_AND_VAULT_NAV: Array<{ id: NavRoute; title: string; sub: string; ico
 const NETWORK_AND_BROWSER_NAV: Array<{ id: NavRoute; title: string; sub: string; icon: React.ReactNode }> = [
   { id: 'netlens', title: 'NetLens DNS Shield', sub: 'Tracker sinkhole & Focus Shield', icon: <FilterIcon size={16} /> },
   { id: 'tunnel', title: 'VaultTunnel Browser', sub: 'Airlocked remote tab & clipper', icon: <GlobeIcon size={16} /> },
-  { id: 'remote', title: 'TailRemote', sub: 'Live desktop stream & peer wake', icon: <MonitorIcon size={16} /> },
+  { id: 'desk', title: 'VaultDesk', sub: 'Live desktop stream & peer wake', icon: <MonitorIcon size={16} /> },
 ];
 
 const CONTROL_PLANE_NAV: Array<{ id: NavRoute; title: string; sub: string; icon: React.ReactNode }> = [
@@ -93,7 +93,7 @@ const MEMBER_COMMON_NAV: Array<{ id: NavRoute; title: string; sub: string; icon:
   { id: 'clipdrop', title: 'ClipDrop', sub: 'Shared text, links & images', icon: <ClipboardIcon size={16} /> },
   { id: 'docforge', title: 'DocForge', sub: 'OCR, PDF tools & receipts', icon: <FileDocIcon size={16} /> },
   { id: 'netlens', title: 'Network Shield', sub: 'Ad blocking & Focus status', icon: <FilterIcon size={16} /> },
-  { id: 'remote', title: 'TailRemote', sub: 'Live desktop stream & control', icon: <MonitorIcon size={16} /> },
+  { id: 'desk', title: 'VaultDesk', sub: 'Live desktop stream & control', icon: <MonitorIcon size={16} /> },
 ];
 
 export const AppShell: React.FC<AppShellProps> = ({

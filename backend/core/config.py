@@ -133,17 +133,15 @@ class HomeVaultAdminConfig(BaseModel):
     mount_dir: str = ""
 
 
-class TailRemoteConfig(BaseModel):
+class VaultDeskConfig(BaseModel):
     enabled: bool = True
     enable_input_injection: bool = True
     default_fps: int = 30
     max_sessions: int = 4
     max_width: int = 1920
     max_height: int = 1080
-    jpeg_quality_maxxing: int = 78
+    jpeg_quality_high: int = 78
     jpeg_quality_saver: int = 50
-    native_peer_port: int = 7443
-    enable_peer_probes: bool = True
 
 
 class VaultOSConfig(BaseModel):
@@ -161,7 +159,7 @@ class VaultOSConfig(BaseModel):
     netlens: NetLensConfig = Field(default_factory=NetLensConfig)
     vault_tunnel: VaultTunnelConfig = Field(default_factory=VaultTunnelConfig)
     home_vault_admin: HomeVaultAdminConfig = Field(default_factory=HomeVaultAdminConfig)
-    tailremote: TailRemoteConfig = Field(default_factory=TailRemoteConfig)
+    vaultdesk: VaultDeskConfig = Field(default_factory=VaultDeskConfig)
 
     @property
     def data_dir_path(self) -> Path:

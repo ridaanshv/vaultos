@@ -1,11 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   api,
-  type RemoteDisplay,
-  type RemoteHostInfo,
-  type RemotePeer,
-  type RemoteSessionInfo,
-  type RemoteStatusResponse,
+  type DeskDisplay,
+  type DeskHostInfo,
+  type DeskPeer,
+  type DeskSessionInfo,
+  type DeskStatusResponse,
 } from '../api/client';
 import {
   ClipboardIcon,
@@ -17,12 +17,12 @@ import {
 } from '../components/icons/VaultIcons';
 import { useDialogLightDismiss } from '../hooks/useDialogLightDismiss';
 import {
-  createRemoteInputBridge,
+  createDeskInputBridge,
   modifierMaskFromEvent,
-  type RemoteInputBridge,
-} from '../lib/tailremoteInput';
+  type DeskInputBridge,
+} from '../lib/vaultdeskInput';
 
-interface TailRemoteViewProps {
+interface VaultDeskViewProps {
   isAdmin?: boolean;
   onDataMutated: () => void;
 }
@@ -36,26 +36,29 @@ function parseFrameHeader(buf: ArrayBuffer): {
   encodeMs: number;
   jpeg: Blob;
 } | null {
-  if (buf.byteLength < 16) return null;
+  // VaultDesk v1 frame header (15 bytes LE): 'V', 'D', version(0x01), width(u16), height(u16), seq(u32), encodeMs(u32)
+  if (buf.byteLength < 17) return null;
   const view = new DataView(buf);
-  if (view.getUint8(0) !== 0x54 || view.getUint8(1) !== 0x52) return null; // "TR"
-  const width = view.getUint16(2, true);
-  const height = view.getUint16(4, true);
-  const seq = view.getUint32(6, true);
-  const encodeMs = view.getUint32(10, true);
-  const jpeg = new Blob([buf.slice(14)], { type: 'image/jpeg' });
+  if (view.getUint8(0) !== 0x56 || view.getUint8(1) !== 0x44 || view.getUint8(2) !== 0x01) {
+    return null;
+  }
+  const width = view.getUint16(3, true);
+  const height = view.getUint16(5, true);
+  const seq = view.getUint32(7, true);
+  const encodeMs = view.getUint32(11, true);
+  const jpeg = new Blob([buf.slice(15)], { type: 'image/jpeg' });
   return { width, height, seq, encodeMs, jpeg };
 }
 
-export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ onDataMutated }) => {
-  const [status, setStatus] = useState<RemoteStatusResponse | null>(null);
+export const VaultDeskView: React.FC<VaultDeskViewProps> = ({ onDataMutated }) => {
+  const [status, setStatus] = useState<DeskStatusResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   const [selectedHostId, setSelectedHostId] = useState<string>('local');
   const [selectedDisplayId, setSelectedDisplayId] = useState<string>('');
-  const [streamMode, setStreamMode] = useState<'maxxing' | 'data_saver'>('maxxing');
+  const [streamMode, setStreamMode] = useState<'high_quality' | 'bandwidth_saver'>('high_quality');
   const [fps, setFps] = useState<number>(30);
   const [showCursor, setShowCursor] = useState<boolean>(true);
   const [viewOnly, setViewOnly] = useState<boolean>(true);
@@ -64,7 +67,7 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ onDataMutated })
   const [fsHudVisible, setFsHudVisible] = useState<boolean>(true);
 
   const [connState, setConnState] = useState<ConnState>('idle');
-  const [activeSession, setActiveSession] = useState<RemoteSessionInfo | null>(null);
+  const [activeSession, setActiveSession] = useState<DeskSessionInfo | null>(null);
   const [liveFrames, setLiveFrames] = useState(0);
   const [liveFps, setLiveFps] = useState(0);
   const [liveEncodeMs, setLiveEncodeMs] = useState(0);
@@ -87,7 +90,7 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ onDataMutated })
   const nativeFsActiveRef = useRef<boolean>(false);
 
   const wsRef = useRef<WebSocket | null>(null);
-  const bridgeRef = useRef<RemoteInputBridge | null>(null);
+  const bridgeRef = useRef<DeskInputBridge | null>(null);
   const sessionIdRef = useRef<string | null>(null);
   const viewOnlyRef = useRef<boolean>(viewOnly);
   const sameDeviceInitRef = useRef<boolean>(false);
@@ -123,15 +126,15 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ onDataMutated })
     else if (!setupOpen && dialog.open) dialog.close();
   }, [setupOpen]);
 
-  const hosts: RemoteHostInfo[] = status?.hosts ?? [];
+  const hosts: DeskHostInfo[] = status?.hosts ?? [];
   const selectedHost = hosts.find((h) => h.id === selectedHostId) ?? hosts[0] ?? null;
-  const availableDisplays: RemoteDisplay[] = selectedHost?.displays ?? status?.displays ?? [];
+  const availableDisplays: DeskDisplay[] = selectedHost?.displays ?? status?.displays ?? [];
 
   const loadStatus = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const data = await api.getRemoteStatus();
+      const data = await api.getDeskStatus();
       setStatus(data);
       const nextHosts = data.hosts ?? [];
       setSelectedHostId((prevHost) => {
@@ -149,7 +152,7 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ onDataMutated })
         setViewOnly(true);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load TailRemote status.');
+      setError(err instanceof Error ? err.message : 'Unable to load VaultDesk status.');
     } finally {
       setLoading(false);
     }
@@ -178,14 +181,14 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ onDataMutated })
       setConnState('idle');
       if (sid) {
         try {
-          await api.closeRemoteSession(sid);
+          await api.closeDeskSession(sid);
         } catch {
           // session may already be closed
         }
         onDataMutated();
       }
       if (!silent) {
-        setNotice('TailRemote session disconnected and all held inputs released.');
+        setNotice('VaultDesk session disconnected and all held inputs released.');
       }
     },
     [onDataMutated]
@@ -200,7 +203,7 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ onDataMutated })
       const sid = sessionIdRef.current;
       if (sid) {
         sessionIdRef.current = null;
-        void fetch(`/api/remote/sessions/${encodeURIComponent(sid)}`, {
+        void fetch(`/api/desk/sessions/${encodeURIComponent(sid)}`, {
           method: 'DELETE',
           keepalive: true,
         }).catch(() => {});
@@ -259,7 +262,7 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ onDataMutated })
     frameStatsRef.current = { count: 0, bytes: 0, winStart: performance.now() };
 
     try {
-      const created = await api.createRemoteSession({
+      const created = await api.createDeskSession({
         host_id: targetHostId,
         display_id: targetDisplayId || undefined,
         fps,
@@ -272,12 +275,12 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ onDataMutated })
       setActiveSession(sess);
 
       const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${wsProto}//${window.location.host}/api/remote/ws/${encodeURIComponent(sess.session_id)}`;
+      const wsUrl = `${wsProto}//${window.location.host}/api/desk/ws/${encodeURIComponent(sess.session_id)}`;
       const ws = new WebSocket(wsUrl);
       ws.binaryType = 'arraybuffer';
       wsRef.current = ws;
 
-      bridgeRef.current = createRemoteInputBridge(
+      bridgeRef.current = createDeskInputBridge(
         (bytes) => {
           if (ws.readyState === WebSocket.OPEN && !viewOnlyRef.current) {
             ws.send(bytes);
@@ -306,8 +309,8 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ onDataMutated })
           try {
             const msg = JSON.parse(event.data) as {
               type?: string;
-              session?: RemoteSessionInfo;
-              display?: RemoteDisplay;
+              session?: DeskSessionInfo;
+              display?: DeskDisplay;
             };
             if (msg.type === 'stats' && msg.session) {
               setActiveSession(msg.session);
@@ -379,7 +382,7 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ onDataMutated })
 
       ws.onerror = () => {
         setConnState('error');
-        setError('Remote desktop WebSocket connection failed.');
+        setError('VaultDesk WebSocket connection failed.');
       };
 
       ws.onclose = () => {
@@ -393,20 +396,20 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ onDataMutated })
       };
     } catch (err) {
       setConnState('error');
-      setError(err instanceof Error ? err.message : 'Unable to start TailRemote session.');
+      setError(err instanceof Error ? err.message : 'Unable to start VaultDesk session.');
     }
   };
 
   const applyLiveStreamUpdate = async (patch: {
     fps?: number;
-    mode?: 'maxxing' | 'data_saver';
+    mode?: 'high_quality' | 'bandwidth_saver';
     view_only?: boolean;
     show_cursor?: boolean;
   }) => {
     const sid = sessionIdRef.current;
     if (!sid) return;
     try {
-      const res = await api.updateRemoteStream(sid, patch);
+      const res = await api.updateDeskStream(sid, patch);
       setActiveSession(res.session);
       if (patch.view_only !== undefined && wsRef.current?.readyState === WebSocket.OPEN) {
         wsRef.current.send(JSON.stringify({ type: 'set-view-only', view_only: patch.view_only }));
@@ -435,7 +438,7 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ onDataMutated })
     const sid = sessionIdRef.current;
     if (!sid) return;
     try {
-      const res = await api.switchRemoteDisplay(sid, nextId);
+      const res = await api.switchDeskDisplay(sid, nextId);
       setActiveSession(res.session);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to switch display.');
@@ -547,7 +550,7 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ onDataMutated })
   const handlePullClipboard = async () => {
     setError(null);
     try {
-      const res = await api.getRemoteClipboard(selectedHostId);
+      const res = await api.getDeskClipboard(selectedHostId);
       if (navigator.clipboard?.writeText && res.text) {
         await navigator.clipboard.writeText(res.text);
       }
@@ -572,7 +575,7 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ onDataMutated })
         setNotice('Clipboard text is empty. Enter text in the box or copy text first.');
         return;
       }
-      const res = await api.setRemoteClipboard(text, selectedHostId);
+      const res = await api.setDeskClipboard(text, selectedHostId);
       setNotice(`Pushed ${res.chars} chars to ${selectedHost?.name ?? 'host'} clipboard.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to push to host clipboard.');
@@ -594,7 +597,7 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ onDataMutated })
     try {
       const names: string[] = [];
       for (const f of Array.from(files)) {
-        const res = await api.uploadRemoteFile(f, dropDest, selectedHostId);
+        const res = await api.uploadDeskFile(f, dropDest, selectedHostId);
         names.push(res.file.name);
       }
       setNotice(`Transferred ${names.join(', ')} to ${selectedHost?.name ?? 'host'} (${dropDest}).`);
@@ -611,9 +614,9 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ onDataMutated })
     setRefreshingPeers(true);
     setError(null);
     try {
-      const res = await api.refreshRemotePeers();
+      const res = await api.refreshDeskPeers();
       setStatus((prev) => (prev ? { ...prev, peers: res.peers } : prev));
-      setNotice(`Probed Tailnet desktop peers (${res.count} found).`);
+      setNotice(`Refreshed Tailnet desktop peers (${res.count} found).`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Peer discovery failed.');
     } finally {
@@ -621,11 +624,11 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ onDataMutated })
     }
   };
 
-  const handleWakePeer = async (peer: RemotePeer) => {
+  const handleWakePeer = async (peer: DeskPeer) => {
     setError(null);
     try {
       const target = peer.mac || peer.name;
-      const res = await api.wakeRemotePeer(target);
+      const res = await api.wakeDeskPeer(target);
       setNotice(`Sent Wake-on-LAN packet to ${peer.name} (${res.mac}).`);
     } catch (err) {
       setError(err instanceof Error ? err.message : `Unable to wake ${peer.name}.`);
@@ -665,17 +668,17 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ onDataMutated })
     }
   };
 
-  const installUrl = status?.agent_install_url || `${window.location.origin}/api/remote/agent-install.ps1`;
-  const scriptUrl = status?.agent_script_url || `${window.location.origin}/api/remote/agent-script`;
+  const installUrl = status?.agent_install_url || `${window.location.origin}/api/desk/agent-install.ps1`;
+  const scriptUrl = status?.agent_script_url || `${window.location.origin}/api/desk/agent-script`;
   const installCommand = `irm "${installUrl}" | iex`;
 
   return (
     <>
       <div className="page-header">
         <div>
-          <h1 className="page-title">TailRemote</h1>
+          <h1 className="page-title">VaultDesk</h1>
           <p className="page-subtitle">
-            Low-latency peer-to-peer remote desktop with binary input injection, display switching, clipboard sync, and Tailnet peer discovery.
+            Private multi-PC remote desktop powered by VaultDesk v1 streaming, low-latency input control, display switching, clipboard sync, and Wake-on-LAN.
           </p>
         </div>
         <div className="header-actions">
@@ -693,7 +696,7 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ onDataMutated })
 
       {status?.same_device && selectedHostId === 'local' && (
         <div className="notice-bar" role="status">
-          <strong>Same-device session detected:</strong> TailRemote defaults to <code>View-Only</code> on the host PC to prevent recursive clicks. Open{' '}
+          <strong>Same-device session detected:</strong> VaultDesk defaults to <code>View-Only</code> on the host PC to prevent recursive clicks. Open{' '}
           <span className="mono">{status.connect_url}</span> from your phone, tablet, or second PC for full control, or switch to Interactive below.
         </div>
       )}
@@ -706,13 +709,13 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ onDataMutated })
 
       {error && (
         <div className="state-box state-error" role="alert">
-          <strong>TailRemote error:</strong> {error}
+          <strong>VaultDesk error:</strong> {error}
         </div>
       )}
 
-      <section className="panel" aria-labelledby="remote-session-title">
+      <section className="panel" aria-labelledby="desk-session-title">
         <div className="panel-head">
-          <h2 id="remote-session-title" className="panel-title">
+          <h2 id="desk-session-title" className="panel-title">
             Live Desktop Session
           </h2>
           <div className="btn-row">
@@ -737,7 +740,7 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ onDataMutated })
           </div>
         </div>
 
-        <div className="remote-toolbar">
+        <div className="desk-toolbar">
           <select
             className="select"
             aria-label="Target host device"
@@ -770,26 +773,26 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ onDataMutated })
             <button
               type="button"
               role="tab"
-              aria-selected={streamMode === 'maxxing'}
+              aria-selected={streamMode === 'high_quality'}
               className="seg-tab"
               onClick={() => {
-                setStreamMode('maxxing');
-                void applyLiveStreamUpdate({ mode: 'maxxing' });
+                setStreamMode('high_quality');
+                void applyLiveStreamUpdate({ mode: 'high_quality' });
               }}
             >
-              Maxxing
+              High Quality
             </button>
             <button
               type="button"
               role="tab"
-              aria-selected={streamMode === 'data_saver'}
+              aria-selected={streamMode === 'bandwidth_saver'}
               className="seg-tab"
               onClick={() => {
-                setStreamMode('data_saver');
-                void applyLiveStreamUpdate({ mode: 'data_saver' });
+                setStreamMode('bandwidth_saver');
+                void applyLiveStreamUpdate({ mode: 'bandwidth_saver' });
               }}
             >
-              Data Saver
+              Bandwidth Saver
             </button>
           </div>
 
@@ -821,7 +824,7 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ onDataMutated })
             Control: {viewOnly ? 'View-Only' : 'Interactive'}
           </button>
 
-          <label className="remote-cursor-toggle">
+          <label className="desk-cursor-toggle">
             <input
               type="checkbox"
               checked={showCursor}
@@ -849,7 +852,7 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ onDataMutated })
         <div
           ref={stageRef}
           tabIndex={0}
-          className={`remote-stage ${dragHover ? 'remote-stage-drop' : ''} ${isFullscreen ? 'remote-stage-fullscreen' : ''}`}
+          className={`desk-stage ${dragHover ? 'desk-stage-drop' : ''} ${isFullscreen ? 'desk-stage-fullscreen' : ''}`}
           aria-label="Remote desktop screen stage"
           onKeyDown={handleStageKeyDown}
           onKeyUp={handleStageKeyUp}
@@ -866,7 +869,7 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ onDataMutated })
           }}
         >
           {isFullscreen && (
-            <div className="remote-fs-hud" role="toolbar" aria-label="Fullscreen remote controls">
+            <div className="desk-fs-hud" role="toolbar" aria-label="Fullscreen remote controls">
               {fsHudVisible ? (
                 <>
                   <button
@@ -908,7 +911,7 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ onDataMutated })
           )}
           <canvas
             ref={canvasRef}
-            className={`remote-canvas ${fitMode === 'actual' ? 'remote-canvas-actual' : ''}`}
+            className={`desk-canvas ${fitMode === 'actual' ? 'desk-canvas-actual' : ''}`}
             style={{ display: connState === 'connected' ? 'block' : 'none' }}
             onPointerMove={handlePointerMove}
             onPointerDown={handlePointerDown}
@@ -920,7 +923,7 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ onDataMutated })
             onTouchEnd={handleTouchEnd}
           />
           {connState !== 'connected' && (
-            <div className="remote-stage-empty">
+            <div className="desk-stage-empty">
               <MonitorIcon size={28} />
               <strong>
                 {connState === 'connecting'
@@ -934,7 +937,7 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ onDataMutated })
           )}
         </div>
 
-        <div className="remote-telemetry-bar">
+        <div className="desk-telemetry-bar">
           <span>
             Resolution: <strong className="mono">{liveResolution || (activeSession ? `${activeSession.width}x${activeSession.height}` : 'Idle')}</strong>
           </span>
@@ -952,7 +955,7 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ onDataMutated })
           </span>
         </div>
 
-        <div className="remote-actions-row">
+        <div className="desk-actions-row">
           <div className="btn-row">
             <button type="button" className="btn btn-sm" onClick={() => void handlePullClipboard()}>
               <ClipboardIcon size={13} /> Pull Clipboard
@@ -1045,10 +1048,10 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ onDataMutated })
         </form>
       </section>
 
-      <section className="panel" aria-labelledby="remote-peers-title">
+      <section className="panel" aria-labelledby="desk-peers-title">
         <div className="panel-head">
-          <h2 id="remote-peers-title" className="panel-title">
-            Tailnet Desktop Peers &amp; Native Hosts
+          <h2 id="desk-peers-title" className="panel-title">
+            Tailnet Desktop Peers
           </h2>
           <button
             type="button"
@@ -1056,7 +1059,7 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ onDataMutated })
             disabled={refreshingPeers}
             onClick={() => void handleRefreshPeers()}
           >
-            <RefreshIcon size={13} /> {refreshingPeers ? 'Probing...' : 'Probe Peers'}
+            <RefreshIcon size={13} /> {refreshingPeers ? 'Refreshing...' : 'Refresh Peers'}
           </button>
         </div>
 
@@ -1064,7 +1067,7 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ onDataMutated })
           <div className="state-box">Loading Tailnet peers and displays...</div>
         ) : !status || status.peers.length === 0 ? (
           <div className="state-box">
-            <strong>No other Tailnet desktop peers detected.</strong> Online Windows, macOS, and Linux peers on your Tailnet (including native TailRemote hosts on port 7443) appear here automatically.
+            <strong>No other Tailnet desktop peers detected.</strong> Online Windows, macOS, and Linux computers on your Tailnet appear here automatically for VaultDesk agent setup or Wake-on-LAN.
           </div>
         ) : (
           <div className="table-wrap">
@@ -1074,7 +1077,7 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ onDataMutated })
                   <th>Host</th>
                   <th>OS</th>
                   <th>Tailnet Path</th>
-                  <th>Remote Host</th>
+                  <th>VaultDesk Agent</th>
                   <th>Action</th>
                 </tr>
               </thead>
@@ -1094,10 +1097,6 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ onDataMutated })
                     <td>
                       {peer.agent_online ? (
                         <span className="tag-box tag-ok">Agent: ONLINE</span>
-                      ) : peer.native_online ? (
-                        <span className="tag-box tag-accent">
-                          Native :7443 {peer.latency_ms ? `(${peer.latency_ms} ms)` : ''}
-                        </span>
                       ) : (
                         <span className="panel-meta">Agent not installed</span>
                       )}
@@ -1122,16 +1121,6 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ onDataMutated })
                             Setup Agent
                           </button>
                         )}
-                        {peer.native_online && peer.native_url && (
-                          <a
-                            className="btn btn-sm btn-primary"
-                            href={peer.native_url}
-                            target="_blank"
-                            rel="noreferrer"
-                          >
-                            Open Native Viewer
-                          </a>
-                        )}
                         {!peer.online && (
                           <button
                             type="button"
@@ -1154,12 +1143,12 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ onDataMutated })
       <dialog
         ref={setupDialogRef}
         className="vault-dialog"
-        aria-labelledby="remote-setup-title"
+        aria-labelledby="desk-setup-title"
         onClose={() => setSetupOpen(false)}
         {...({ closedby: 'any' } as Record<string, string>)}
       >
         <div className="dialog-head">
-          <h2 id="remote-setup-title" className="dialog-title">
+          <h2 id="desk-setup-title" className="dialog-title">
             <MonitorIcon size={16} /> Connect Another Windows PC
           </h2>
           <button type="button" className="btn btn-sm" onClick={() => setSetupOpen(false)}>
@@ -1168,7 +1157,7 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ onDataMutated })
         </div>
         <div className="dialog-body">
           <p className="panel-meta" style={{ margin: 0 }}>
-            Run this one-line PowerShell command once on any Windows PC on your Tailnet (for example, <strong>rids-minipc</strong>). No Python, Node.js, or firewall changes required — it installs a silent background agent that auto-connects to VaultOS on sign-in.
+            Run this one-line PowerShell command once on any Windows PC on your Tailnet (for example, <strong>rids-minipc</strong>). No Python, Node.js, or firewall changes required — it installs the silent VaultDesk Host Agent that auto-connects to VaultOS on sign-in.
           </p>
           <div className="inline-form">
             <input
@@ -1211,13 +1200,13 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ onDataMutated })
       <dialog
         ref={qrDialogRef}
         className="vault-dialog"
-        aria-labelledby="remote-qr-title"
+        aria-labelledby="desk-qr-title"
         onClose={() => setQrOpen(false)}
         {...({ closedby: 'any' } as Record<string, string>)}
       >
         <div className="dialog-head">
-          <h2 id="remote-qr-title" className="dialog-title">
-            <QrIcon size={16} /> TailRemote QR Handoff
+          <h2 id="desk-qr-title" className="dialog-title">
+            <QrIcon size={16} /> VaultDesk QR Handoff
           </h2>
           <button type="button" className="btn btn-sm" onClick={() => setQrOpen(false)}>
             <CloseIcon size={14} /> Close
@@ -1240,7 +1229,7 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ onDataMutated })
             >
               <img
                 src={`data:image/svg+xml;utf8,${encodeURIComponent(status.qr_svg)}`}
-                alt="TailRemote viewer QR code"
+                alt="VaultDesk viewer QR code"
                 width={180}
                 height={180}
               />
@@ -1251,7 +1240,7 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ onDataMutated })
               className="input mono"
               readOnly
               value={status?.connect_url ?? ''}
-              aria-label="TailRemote connect URL"
+              aria-label="VaultDesk connect URL"
             />
             <button
               type="button"
@@ -1259,7 +1248,7 @@ export const TailRemoteView: React.FC<TailRemoteViewProps> = ({ onDataMutated })
               onClick={() => {
                 if (status?.connect_url && navigator.clipboard?.writeText) {
                   void navigator.clipboard.writeText(status.connect_url);
-                  setNotice('Copied TailRemote URL to clipboard.');
+                  setNotice('Copied VaultDesk URL to clipboard.');
                 }
               }}
             >

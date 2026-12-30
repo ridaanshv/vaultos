@@ -15,7 +15,7 @@ import { PrivacyView, TermsView } from './views/LegalViews';
 import { NetLensView } from './views/NetLensView';
 import { OverviewMemoryView } from './views/OverviewMemoryView';
 import { RoadmapView } from './views/RoadmapView';
-import { TailRemoteView } from './views/TailRemoteView';
+import { VaultDeskView } from './views/VaultDeskView';
 import { TailscaleGuardView } from './views/TailscaleGuardView';
 import { VaultGateView } from './views/VaultGateView';
 import { VaultTunnelView } from './views/VaultTunnelView';
@@ -27,7 +27,7 @@ const MEMBER_ALLOWED_ROUTES: ReadonlySet<NavRoute> = new Set([
   'clipdrop',
   'docforge',
   'netlens',
-  'remote',
+  'desk',
   'privacy',
   'terms',
 ]);
@@ -54,8 +54,9 @@ function routeFromPathname(pathname: string): NavRoute {
       return 'netlens';
     case '/tunnel':
       return 'tunnel';
+    case '/desk':
     case '/remote':
-      return 'remote';
+      return 'desk';
     case '/guard':
       return 'guard';
     case '/events':
@@ -105,7 +106,15 @@ export const App: React.FC = () => {
   }, [loadStatus, refreshTick]);
 
   useEffect(() => {
-    const onPopState = () => setRoute(routeFromPathname(window.location.pathname));
+    if (window.location.pathname === '/remote') {
+      window.history.replaceState({}, '', '/desk');
+    }
+    const onPopState = () => {
+      if (window.location.pathname === '/remote') {
+        window.history.replaceState({}, '', '/desk');
+      }
+      setRoute(routeFromPathname(window.location.pathname));
+    };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
@@ -261,8 +270,8 @@ export const App: React.FC = () => {
         />
       )}
 
-      {route === 'remote' && (
-        <TailRemoteView isAdmin={isAdmin} onDataMutated={triggerGlobalRefresh} />
+      {route === 'desk' && (
+        <VaultDeskView isAdmin={isAdmin} onDataMutated={triggerGlobalRefresh} />
       )}
 
       {route === 'guard' && <TailscaleGuardView identity={status?.identity ?? null} />}

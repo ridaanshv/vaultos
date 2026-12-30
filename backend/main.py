@@ -35,8 +35,8 @@ from modules.netlens.router import router as netlens_router
 from modules.netlens.service import NetLensService
 from modules.pinghub.router import router as pinghub_router
 from modules.pinghub.service import PingHubService
-from modules.tailremote.router import router as tailremote_router
-from modules.tailremote.service import TailRemoteService
+from modules.vaultdesk.router import router as vaultdesk_router
+from modules.vaultdesk.service import VaultDeskService
 from modules.vault_tunnel.router import router as vault_tunnel_router
 from modules.vault_tunnel.service import VaultTunnelService
 from modules.vaultgate.router import router as vaultgate_router
@@ -72,7 +72,7 @@ def create_app(config: VaultOSConfig | None = None) -> FastAPI:
     devbridge = DevBridgeService(cfg, memory_router, event_bus, deaddrop)
     netlens = NetLensService(cfg, db, event_bus)
     vault_tunnel = VaultTunnelService(cfg, db, memory_router, event_bus, netlens)
-    tailremote = TailRemoteService(cfg, db, event_bus, lan_radar=lan_radar, home_vault=home_vault)
+    vaultdesk = VaultDeskService(cfg, db, event_bus, lan_radar=lan_radar, home_vault=home_vault)
 
     async def _on_system_event(event: SystemEvent) -> None:
         if event.source_module == "clipdrop" and event.event_type == "CLIP_CREATED":
@@ -109,7 +109,7 @@ def create_app(config: VaultOSConfig | None = None) -> FastAPI:
         if not today_path.exists():
             await memory_router.append_daily_digest(
                 heading="Spine Boot Log",
-                line="VaultOS v1.0.0 initialized (All 11 modules live: NetLens, VaultTunnel, Hindsight + Phases 1-3).",
+                line="VaultOS v1.0.0 initialized (All 12 modules live: VaultDesk, NetLens, VaultTunnel, Hindsight + Phases 1-3).",
                 source_module="spine_lifecycle",
                 tailscale_device="vaultos-server",
                 retain_in_hindsight=True,
@@ -133,7 +133,7 @@ def create_app(config: VaultOSConfig | None = None) -> FastAPI:
                 event_type="SPINE_BOOTED",
                 severity="INFO",
                 payload={
-                    "message": "VaultOS v1.0.0 server started (All 11 modules MOD-01 through MOD-11 active).",
+                    "message": "VaultOS v1.0.0 server started (All 12 modules MOD-01 through MOD-12 active).",
                     "vault_path": str(cfg.obsidian_vault_path),
                 },
             )
@@ -150,13 +150,13 @@ def create_app(config: VaultOSConfig | None = None) -> FastAPI:
             await vaultgate.stop_sweeper()
             await watchdog.stop()
             await lan_radar.stop()
-            await tailremote.stop_all()
+            await vaultdesk.stop_all()
             deaddrop.lock(reason="server_shutdown")
 
     app = FastAPI(
         title="VaultOS (TailCore)",
         version="1.0.0",
-        description="Personal Server OS Modular Monolith (All 11 Modules Live)",
+        description="Personal Server OS Modular Monolith (All 12 Modules Live)",
         lifespan=lifespan,
     )
 
@@ -180,7 +180,7 @@ def create_app(config: VaultOSConfig | None = None) -> FastAPI:
     app.state.devbridge = devbridge
     app.state.netlens = netlens
     app.state.vault_tunnel = vault_tunnel
-    app.state.tailremote = tailremote
+    app.state.vaultdesk = vaultdesk
 
     app.add_middleware(TailscaleWhoIsMiddleware, config=cfg, db=db, resolver=whois_resolver)
 
@@ -199,7 +199,7 @@ def create_app(config: VaultOSConfig | None = None) -> FastAPI:
     app.include_router(devbridge_router)
     app.include_router(netlens_router)
     app.include_router(vault_tunnel_router)
-    app.include_router(tailremote_router)
+    app.include_router(vaultdesk_router)
     app.include_router(public_airlock.router)
 
     @app.api_route("/admin", methods=["GET", "POST", "PUT", "PATCH", "DELETE"], include_in_schema=False)

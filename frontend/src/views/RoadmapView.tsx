@@ -17,7 +17,7 @@ const SYSTEM_SERVICES = [
   { id: 'pinghub', name: 'PingHub OTP Relay', status: 'ACTIVE', table: 'RAM-only (60s TTL)', scope: 'Ephemeral in-memory Android OTP parser and desktop SSE toast broadcaster.' },
   { id: 'netlens', name: 'NetLens DNS Shield', status: 'ACTIVE', table: 'netlens_queries', scope: 'Tailnet DNS sinkhole, DoH resolver, per-device query analytics, and Focus-Mode shield.' },
   { id: 'vaulttunnel', name: 'VaultTunnel Browser', status: 'ACTIVE', table: 'Ephemeral RAM', scope: 'Sandboxed remote browser routed through NetLens with 1-click Obsidian clipper and safe Home Vault downloads.' },
-  { id: 'tailremote', name: 'TailRemote Desktop', status: 'ACTIVE', table: 'Ephemeral RAM', scope: 'Low-latency P2P remote desktop streaming with TailRemote binary input (0x01-0x06), display switching, clipboard sync, file drop, and Tailnet peer wake.' },
+  { id: 'vaultdesk', name: 'VaultDesk Remote Desktop', status: 'ACTIVE', table: 'Ephemeral RAM', scope: 'Private multi-PC remote desktop streaming with VaultDesk v1 binary input (0x10-0x15), display switching, clipboard sync, file drop, and Wake-on-LAN.' },
 ];
 
 export const RoadmapView: React.FC<RoadmapViewProps> = ({ status }) => {

@@ -1,12 +1,13 @@
-// Binary input encoder ported from LewisOrton/tailremote web/input-sender.js
-// Wire layout matches backend/modules/tailremote/input_win32.py (opcodes 0x01..0x06, little-endian).
+// VaultDesk v1 binary input encoder (original VaultOS wire protocol).
+// Matches backend/modules/vaultdesk/input_win32.py (version 0x01, opcodes 0x10..0x15, little-endian).
 
-export const BIN_MOUSE_MOVE = 0x01;
-export const BIN_MOUSE_DOWN = 0x02;
-export const BIN_MOUSE_UP = 0x03;
-export const BIN_WHEEL = 0x04;
-export const BIN_KEY_DOWN = 0x05;
-export const BIN_KEY_UP = 0x06;
+export const VD_PROTO_VERSION = 0x01;
+export const VD_OP_POINTER_MOVE = 0x10;
+export const VD_OP_POINTER_DOWN = 0x11;
+export const VD_OP_POINTER_UP = 0x12;
+export const VD_OP_SCROLL = 0x13;
+export const VD_OP_KEY_DOWN = 0x14;
+export const VD_OP_KEY_UP = 0x15;
 
 const textEncoder = new TextEncoder();
 
@@ -29,18 +30,19 @@ export function modifierMaskFromEvent(e: {
   return mask;
 }
 
-export function encodeMouseMove(mods: number, xNorm: number, yNorm: number, seq: number): Uint8Array {
-  const buf = new ArrayBuffer(10);
+export function encodePointerMove(mods: number, xNorm: number, yNorm: number, seq: number): Uint8Array {
+  const buf = new ArrayBuffer(11);
   const view = new DataView(buf);
-  view.setUint8(0, BIN_MOUSE_MOVE);
-  view.setUint8(1, mods & 0xff);
-  view.setUint16(2, toU16(xNorm), true);
-  view.setUint16(4, toU16(yNorm), true);
-  view.setUint32(6, seq >>> 0, true);
+  view.setUint8(0, VD_PROTO_VERSION);
+  view.setUint8(1, VD_OP_POINTER_MOVE);
+  view.setUint8(2, mods & 0xff);
+  view.setUint16(3, toU16(xNorm), true);
+  view.setUint16(5, toU16(yNorm), true);
+  view.setUint32(7, seq >>> 0, true);
   return new Uint8Array(buf);
 }
 
-export function encodeMouseButton(
+export function encodePointerButton(
   isDown: boolean,
   mods: number,
   button: number,
@@ -48,18 +50,19 @@ export function encodeMouseButton(
   yNorm: number,
   seq: number
 ): Uint8Array {
-  const buf = new ArrayBuffer(11);
+  const buf = new ArrayBuffer(12);
   const view = new DataView(buf);
-  view.setUint8(0, isDown ? BIN_MOUSE_DOWN : BIN_MOUSE_UP);
-  view.setUint8(1, mods & 0xff);
-  view.setUint8(2, button & 0xff);
-  view.setUint16(3, toU16(xNorm), true);
-  view.setUint16(5, toU16(yNorm), true);
-  view.setUint32(7, seq >>> 0, true);
+  view.setUint8(0, VD_PROTO_VERSION);
+  view.setUint8(1, isDown ? VD_OP_POINTER_DOWN : VD_OP_POINTER_UP);
+  view.setUint8(2, mods & 0xff);
+  view.setUint8(3, button & 0xff);
+  view.setUint16(4, toU16(xNorm), true);
+  view.setUint16(6, toU16(yNorm), true);
+  view.setUint32(8, seq >>> 0, true);
   return new Uint8Array(buf);
 }
 
-export function encodeWheel(
+export function encodeScroll(
   mods: number,
   pixelMode: boolean,
   hasCoords: boolean,
@@ -68,16 +71,17 @@ export function encodeWheel(
   dx: number,
   dy: number
 ): Uint8Array {
-  const buf = new ArrayBuffer(15);
+  const buf = new ArrayBuffer(16);
   const view = new DataView(buf);
   const flags = (pixelMode ? 1 : 0) | (hasCoords ? 2 : 0);
-  view.setUint8(0, BIN_WHEEL);
-  view.setUint8(1, mods & 0xff);
-  view.setUint8(2, flags);
-  view.setUint16(3, hasCoords ? toU16(xNorm) : 0, true);
-  view.setUint16(5, hasCoords ? toU16(yNorm) : 0, true);
-  view.setFloat32(7, Number.isFinite(dx) ? dx : 0, true);
-  view.setFloat32(11, Number.isFinite(dy) ? dy : 0, true);
+  view.setUint8(0, VD_PROTO_VERSION);
+  view.setUint8(1, VD_OP_SCROLL);
+  view.setUint8(2, mods & 0xff);
+  view.setUint8(3, flags);
+  view.setUint16(4, hasCoords ? toU16(xNorm) : 0, true);
+  view.setUint16(6, hasCoords ? toU16(yNorm) : 0, true);
+  view.setFloat32(8, Number.isFinite(dx) ? dx : 0, true);
+  view.setFloat32(12, Number.isFinite(dy) ? dy : 0, true);
   return new Uint8Array(buf);
 }
 
@@ -85,16 +89,17 @@ export function encodeKey(isDown: boolean, mods: number, repeat: boolean, code: 
   if (!code || code === 'Unidentified') return null;
   const encoded = textEncoder.encode(code);
   if (encoded.length === 0 || encoded.length > 255) return null;
-  const out = new Uint8Array(4 + encoded.length);
-  out[0] = isDown ? BIN_KEY_DOWN : BIN_KEY_UP;
-  out[1] = mods & 0xff;
-  out[2] = repeat ? 1 : 0;
-  out[3] = encoded.length;
-  out.set(encoded, 4);
+  const out = new Uint8Array(5 + encoded.length);
+  out[0] = VD_PROTO_VERSION;
+  out[1] = isDown ? VD_OP_KEY_DOWN : VD_OP_KEY_UP;
+  out[2] = mods & 0xff;
+  out[3] = repeat ? 1 : 0;
+  out[4] = encoded.length;
+  out.set(encoded, 5);
   return out;
 }
 
-export interface RemoteInputBridge {
+export interface DeskInputBridge {
   sendMove: (xNorm: number, yNorm: number, mods: number, force?: boolean) => void;
   sendButton: (isDown: boolean, button: number, xNorm: number, yNorm: number, mods: number) => void;
   sendWheel: (xNorm: number, yNorm: number, dx: number, dy: number, mods: number) => void;
@@ -105,10 +110,10 @@ export interface RemoteInputBridge {
   releaseAll: () => void;
 }
 
-export function createRemoteInputBridge(
+export function createDeskInputBridge(
   sendBinary: (bytes: Uint8Array) => void,
   sendJson: (payload: Record<string, unknown>) => void
-): RemoteInputBridge {
+): DeskInputBridge {
   let pointerSeq = 0;
   let lastMoveAt = 0;
   let pendingMove: { x: number; y: number; mods: number } | null = null;
@@ -130,7 +135,7 @@ export function createRemoteInputBridge(
     const mv = pendingMove;
     pendingMove = null;
     lastMoveAt = performance.now();
-    sendBinary(encodeMouseMove(mv.mods, mv.x, mv.y, nextSeq()));
+    sendBinary(encodePointerMove(mv.mods, mv.x, mv.y, nextSeq()));
   };
 
   return {
@@ -143,7 +148,7 @@ export function createRemoteInputBridge(
           moveTimer = null;
         }
         lastMoveAt = now;
-        sendBinary(encodeMouseMove(mods, xNorm, yNorm, nextSeq()));
+        sendBinary(encodePointerMove(mods, xNorm, yNorm, nextSeq()));
         return;
       }
       pendingMove = { x: xNorm, y: yNorm, mods };
@@ -158,11 +163,11 @@ export function createRemoteInputBridge(
         window.clearTimeout(moveTimer);
         moveTimer = null;
       }
-      sendBinary(encodeMouseButton(isDown, mods, button, xNorm, yNorm, nextSeq()));
+      sendBinary(encodePointerButton(isDown, mods, button, xNorm, yNorm, nextSeq()));
     },
 
     sendWheel(xNorm, yNorm, dx, dy, mods) {
-      sendBinary(encodeWheel(mods, true, true, xNorm, yNorm, dx, dy));
+      sendBinary(encodeScroll(mods, true, true, xNorm, yNorm, dx, dy));
     },
 
     sendKey(isDown, code, mods, repeat) {
