@@ -266,11 +266,44 @@ class TailRemoteService:
     def list_displays(self) -> list[DisplayInfo]:
         return enumerate_displays()
 
+    @staticmethod
+    def _is_session0_displays(displays: list[dict[str, Any]]) -> bool:
+        if not displays:
+            return False
+        return all(
+            "windisc" in str(d.get("id", "")).lower() or "windisc" in str(d.get("name", "")).lower()
+            for d in displays
+        )
+
+    def _find_local_interactive_agent(
+        self,
+        local_displays: list[dict[str, Any]] | None = None,
+    ) -> RemoteAgentConn | None:
+        displays = local_displays if local_displays is not None else [d.to_dict() for d in self.list_displays()]
+        if not self._is_session0_displays(displays):
+            return None
+        local_name = (socket.gethostname() or "").strip().lower()
+        if not local_name:
+            return None
+        for agent in self._remote_agents.values():
+            if agent.hostname.strip().lower() == local_name:
+                return agent
+        return None
+
+    def _resolve_effective_host_id(self, host_id: str) -> str:
+        clean_host = (host_id or "local").strip() or "local"
+        if clean_host == "local":
+            local_agent = self._find_local_interactive_agent()
+            if local_agent is not None:
+                return local_agent.agent_id
+        return clean_host
+
     def get_display(self, display_id: str | None, host_id: str = "local") -> DisplayInfo:
-        if host_id != "local":
-            agent = self._remote_agents.get(host_id)
+        effective_host = self._resolve_effective_host_id(host_id)
+        if effective_host != "local":
+            agent = self._remote_agents.get(effective_host)
             if agent is None:
-                raise FileNotFoundError(f"Remote host '{host_id}' is not connected.")
+                raise FileNotFoundError(f"Remote host '{effective_host}' is not connected.")
             displays = agent.displays
         else:
             displays = self.list_displays()
@@ -403,6 +436,8 @@ class TailRemoteService:
 
     def list_hosts(self, local_displays: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
         displays = local_displays if local_displays is not None else [d.to_dict() for d in self.list_displays()]
+        local_agent = self._find_local_interactive_agent(displays)
+        effective_local_displays = [d.to_dict() for d in local_agent.displays] if local_agent is not None else displays
         local_name = socket.gethostname() or "VaultOS Server"
         hosts: list[dict[str, Any]] = [
             {
@@ -412,11 +447,13 @@ class TailRemoteService:
                 "online": True,
                 "os": "windows" if sys.platform == "win32" else sys.platform,
                 "tailscale_ip": "",
-                "displays": displays,
+                "displays": effective_local_displays,
                 "connected_at": "",
             }
         ]
         for agent in sorted(self._remote_agents.values(), key=lambda a: a.hostname.lower()):
+            if local_agent is not None and agent.agent_id == local_agent.agent_id:
+                continue
             hosts.append(agent.to_host_dict())
         return hosts
 
@@ -469,7 +506,7 @@ class TailRemoteService:
         if len(self._sessions) >= self.config.tailremote.max_sessions:
             raise RuntimeError(f"Maximum concurrent remote sessions ({self.config.tailremote.max_sessions}) reached.")
 
-        clean_host = (host_id or "local").strip() or "local"
+        clean_host = self._resolve_effective_host_id(host_id)
         disp = self.get_display(display_id, host_id=clean_host)
         if clean_host == "local":
             host_name = socket.gethostname() or "VaultOS Server"
@@ -753,9 +790,10 @@ class TailRemoteService:
         return _win32_get_clipboard_text()
 
     async def get_clipboard(self, host_id: str = "local") -> str:
-        if host_id == "local":
+        effective_host = self._resolve_effective_host_id(host_id)
+        if effective_host == "local":
             return self.get_host_clipboard()
-        res = await self.call_agent_rpc(host_id, "clipboard-get", {}, timeout=8.0)
+        res = await self.call_agent_rpc(effective_host, "clipboard-get", {}, timeout=8.0)
         return str(res.get("text") or "")[:_MAX_CLIPBOARD_CHARS]
 
     async def set_host_clipboard(self, text: str) -> None:
@@ -778,19 +816,20 @@ class TailRemoteService:
     async def set_clipboard(self, text: str, host_id: str = "local") -> None:
         if len(text) > _MAX_CLIPBOARD_CHARS:
             raise ValueError(f"Clipboard text exceeds {_MAX_CLIPBOARD_CHARS} character limit.")
-        if host_id == "local":
+        effective_host = self._resolve_effective_host_id(host_id)
+        if effective_host == "local":
             await self.set_host_clipboard(text)
             return
-        await self.call_agent_rpc(host_id, "clipboard-set", {"text": text}, timeout=8.0)
+        await self.call_agent_rpc(effective_host, "clipboard-set", {"text": text}, timeout=8.0)
         await self.event_bus.emit(
             SystemEvent(
                 source_module="tailremote",
                 event_type="REMOTE_CLIPBOARD_SYNC",
                 severity="INFO",
                 payload={
-                    "host_id": host_id,
+                    "host_id": effective_host,
                     "chars": len(text),
-                    "message": f"TailRemote pushed {len(text)} chars to remote host '{host_id}'.",
+                    "message": f"TailRemote pushed {len(text)} chars to remote host '{effective_host}'.",
                 },
             )
         )
@@ -924,8 +963,10 @@ class TailRemoteService:
         return enriched
 
     async def get_status(self, base_url: str, is_same_device: bool) -> dict[str, Any]:
-        displays = [d.to_dict() for d in self.list_displays()]
-        hosts = self.list_hosts(local_displays=displays)
+        raw_displays = [d.to_dict() for d in self.list_displays()]
+        local_agent = self._find_local_interactive_agent(raw_displays)
+        displays = [d.to_dict() for d in local_agent.displays] if local_agent is not None else raw_displays
+        hosts = self.list_hosts(local_displays=raw_displays)
         raw_peers = await self.discover_peers(force=False)
         peers = self._enrich_peers_with_agents(raw_peers)
         qr = self.build_connect_qr(base_url)

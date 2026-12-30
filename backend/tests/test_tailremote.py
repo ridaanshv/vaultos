@@ -516,3 +516,88 @@ def test_tailremote_remote_agent_relay_stream_input_clipboard_and_upload(tmp_pat
         # 5. Agent disconnected -> removed from hosts[]
         st_after = tc.get("/api/remote/status").json()
         assert [h["id"] for h in st_after["hosts"]] == ["local"]
+
+
+def test_tailremote_session0_windisc_auto_bridges_to_local_interactive_agent(tmp_path: Path, monkeypatch):
+    import socket
+    from modules.tailremote.capture import pack_frame_packet
+    from modules.tailremote.displays import DisplayInfo
+
+    app = _make_app(tmp_path)
+    windisc = DisplayInfo(
+        id="WinDisc",
+        name="Display 1 (WinDisc) [Primary]",
+        left=0,
+        top=0,
+        right=1024,
+        bottom=768,
+        width=1024,
+        height=768,
+        pixel_width=1024,
+        pixel_height=768,
+        refresh_rate=60,
+        dpi=96,
+        primary=True,
+        is_virtual=False,
+    )
+    monkeypatch.setattr(app.state.tailremote, "list_displays", lambda: [windisc])
+    local_hostname = socket.gethostname()
+
+    with TestClient(app) as tc:
+        assert tc.portal is not None
+        tc.portal.call(app.state.lan_radar.stop)
+
+        with tc.websocket_connect("/api/remote/agent/ws") as agent_ws:
+            agent_ws.send_text(
+                json.dumps(
+                    {
+                        "type": "hello",
+                        "hostname": local_hostname,
+                        "node_id": local_hostname.lower(),
+                        "os": "windows",
+                        "displays": [
+                            {
+                                "id": "DISPLAY1",
+                                "name": "Primary (1366x768)",
+                                "is_primary": True,
+                                "left": 0,
+                                "top": 0,
+                                "right": 1366,
+                                "bottom": 768,
+                                "pixel_width": 1366,
+                                "pixel_height": 768,
+                                "refresh_hz": 60,
+                            }
+                        ],
+                    }
+                )
+            )
+            reg = json.loads(agent_ws.receive_text())
+            assert reg["type"] == "registered"
+
+            st = tc.get("/api/remote/status").json()
+            assert st["displays"][0]["id"] == "DISPLAY1"
+            assert st["displays"][0]["pixel_width"] == 1366
+            assert len(st["hosts"]) == 1
+            assert st["hosts"][0]["id"] == "local"
+            assert st["hosts"][0]["displays"][0]["id"] == "DISPLAY1"
+
+            cr = tc.post(
+                "/api/remote/sessions",
+                json={"host_id": "local", "display_id": "DISPLAY1", "fps": 15, "view_only": False},
+            )
+            assert cr.status_code == 201
+            sid = cr.json()["session"]["session_id"]
+
+            with tc.websocket_connect(f"/api/remote/ws/{sid}") as viewer_ws:
+                start_msg = json.loads(agent_ws.receive_text())
+                assert start_msg["type"] == "start-stream"
+                assert start_msg["display_id"] == "DISPLAY1"
+
+                pkt = pack_frame_packet(1366, 768, 1, 18, b"\xff\xd8\xff\xe0REAL\xff\xd9")
+                agent_ws.send_bytes(pkt)
+                assert viewer_ws.receive_bytes() == pkt
+
+                key_down = struct.pack("<BBBB", BIN_KEY_DOWN, 0, 0, 4) + b"KeyA"
+                viewer_ws.send_bytes(key_down)
+                assert agent_ws.receive_bytes() == key_down
